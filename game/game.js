@@ -21,6 +21,10 @@ import { clamp, wrapPi, fmtMoney } from './util.js';
 import { WEATHER_NAMES } from './render/sky.js';
 import { WeatherFx } from './render/weatherfx.js';
 
+// Speicherstand-Version: 2 = seit dem Start im Schlafzimmer (ohne Pistole, die liegt im Tresor). Ältere Stände (v 1)
+// wurden noch nie im neuen Spielablauf gespeichert und beginnen deshalb wie ein neues Spiel vor dem Bett (main.js).
+export const SAVE_VERSION = 2;
+
 const VISIBLE_DRIVER = new Set(['moto', 'tractor', 'forklift', 'speedboat', 'jetski', 'excavator']);
 const QUALITY_POP = { low: { traffic: 10, parked: 6, peds: 22 }, medium: { traffic: 18, parked: 10, peds: 38 }, high: { traffic: 26, parked: 14, peds: 54 }, ultra: { traffic: 34, parked: 18, peds: 72 } };
 
@@ -567,7 +571,7 @@ export class Game {
     const p = this.player;
     const x = p.vehicle ? p.vehicle.x : p.x, z = p.vehicle ? p.vehicle.z : p.z;
     return {
-      v: 1, who: p.who, x, z, h: p.h, hp: p.hp, armor: p.armor, money: this.money,
+      v: SAVE_VERSION, who: p.who, x, z, h: p.h, hp: p.hp, armor: p.armor, money: this.money,
       weapons: p.weapons, cur: p.cur, hour: this.atm.hour, weather: this.atm.weatherKey,
       stats: this.stats, owned: this.owned,
       missions: this.missions?.serialize?.() ?? null,
@@ -588,7 +592,7 @@ export class Game {
     this.atm.hour = d.hour ?? this.atm.hour;
     if (d.weather) this.atm.setWeather(d.weather, true);
     this.stats = { ...this.stats, ...(d.stats || {}) };
-    this.owned = d.owned || this.owned;
+    this.owned = { vehicles: [], properties: {}, weapons: {}, ...(d.owned || this.owned) };   // ältere Stände: fehlende Felder ergänzen
     this.home?._syncSafe?.();
     this.friends = d.friends || this.friends;
     this.missions?.restore?.(d.missions);

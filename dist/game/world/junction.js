@@ -132,7 +132,24 @@ function buildJunction(net, node) {
       walks.push({ chain, sA, sB, co: pt(cx + oc.p[0], cz + oc.p[1], 0.5), A, B });
     }
   }
-  return { arms, trim, road, walks, node };
+  // Gehweg-Ecken, die auf der Fahrbahn eines Arms landen (spitze Winkel, sehr nahe Nachbarkreuzung), weglassen –
+  // sonst liegen Pflasterinseln mitten auf der Straße
+  const onCarriageway = (x, z) => arms.some((a) => {
+    const P = a.r.pts;
+    for (let i = 0; i < P.length - 1; i++) {
+      const ex = P[i + 1][0] - P[i][0], ez = P[i + 1][1] - P[i][1], l2 = ex * ex + ez * ez || 1;
+      const t = ((x - P[i][0]) * ex + (z - P[i][1]) * ez) / l2;
+      if (t < 0 || t > 1) continue;
+      if (Math.hypot(x - P[i][0] - ex * t, z - P[i][1] - ez * t) < a.h - 0.4) return true;
+    }
+    return false;
+  });
+  const keep = walks.filter((w) => {
+    const pts = [w.co, w.sA, w.sB];
+    const mid = [(w.co[0] + w.chain[Math.floor(w.chain.length / 2)][0]) / 2, 0, (w.co[2] + w.chain[Math.floor(w.chain.length / 2)][2]) / 2];
+    return ![...pts, mid].some((p) => onCarriageway(p[0], p[2]));
+  });
+  return { arms, trim, road, walks: keep, node };
 }
 
 export function junctionOf(net, node) {

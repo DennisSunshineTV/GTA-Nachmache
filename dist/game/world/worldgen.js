@@ -5,6 +5,7 @@ import { HeightField } from './heightfield.js';
 import { Landuse } from './landuse.js';
 import { RoadNet, routeLinks } from './roadnet.js';
 import { closeDeadEnds } from './deadends.js';
+import { splitCrossings } from './crossings.js';
 import { clearRoads } from './clearroads.js';
 import { fitPiers } from './piers.js';
 import { SignList } from './signs.js';
@@ -44,6 +45,8 @@ export async function buildWorldData(progress = () => {}) {
   ctx.highwayLinks = created.paths.filter((p) => p.kind === 'highway').map((p) => ({ a: p.a, b: p.b, from: p.towns[0], to: p.towns[1] }));
   const closed = closeDeadEnds(ctx);
   log(`Offene Straßenenden: ${closed.connected} angeschlossen, ${closed.removed} Stummel entfernt (${closed.removedKm.toFixed(1)} km)`);
+  const crossed = splitCrossings(ctx.net);   // sich kreuzende Straßen bekommen eine echte Kreuzung
+  log(`Kreuzungen ohne Knoten: ${crossed} geteilt`);
   progress(0.62, 'Straßenprofile berechnen …'); await tick();
   ctx.net.finalize();
   log(`Straßennetz: ${(ctx.net.totalLength / 1000).toFixed(0)} km`);

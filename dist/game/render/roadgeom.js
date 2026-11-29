@@ -108,8 +108,23 @@ export function buildRoads(ctx, segs, mb) {
     ribbon(mb, r, i, -hw, hw, strip, Y_ROAD, trimA, trimB, 1);
     if (r.sw > 0) {
       const k = slabK(r);
-      ribbon(mb, r, i, hw, hw + r.sw, 'sidewalk', Y_WALK, trimA, trimB, k);
-      ribbon(mb, r, i, -hw - r.sw, -hw, 'sidewalk', Y_WALK, trimA, trimB, k, true);
+      // Gehweg-Abschnitte, die auf der Fahrbahn einer anderen Straße lägen (Reststück zwischen zwei nahen Kreuzungen,
+      // spitze Einmündung), werden nicht gezeichnet – kein Pflaster mitten auf der Straße
+      const onOther = (off) => {
+        const p0 = r.pts[i], p1 = r.pts[i + 1], dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz) || 1;
+        // nur im sichtbaren Teil des Abschnitts prüfen (davor/dahinter liegt die Kreuzungsfläche)
+        const sa = Math.max(r.cum[i], trimA), sb = Math.min(r.cum[i] + l, r.len - trimB);
+        if (sb <= sa) return false;
+        for (const k2 of [0.15, 0.5, 0.85]) {
+          const f = (sa + (sb - sa) * k2 - r.cum[i]) / l;
+          const x = p0[0] + dx * f - (dz / l) * off, z = p0[1] + dz * f + (dx / l) * off;
+          const q = net.nearest(x, z, 20, (o) => o !== r && !o.hidden && o.kind !== 'runway' && o.kind !== 'taxiway');
+          if (q && q.d < q.road.w / 2 - 0.3) return true;
+        }
+        return false;
+      };
+      if (!onOther(hw + r.sw / 2)) ribbon(mb, r, i, hw, hw + r.sw, 'sidewalk', Y_WALK, trimA, trimB, k);
+      if (!onOther(-hw - r.sw / 2)) ribbon(mb, r, i, -hw - r.sw, -hw, 'sidewalk', Y_WALK, trimA, trimB, k, true);
     } else if (SHOULDER_KINDS.has(r.kind) && !r.urban) {
       ribbon(mb, r, i, hw, hw + SHOULDER_W, 'shoulder', Y_SHOULDER, trimA, trimB, 1);
       ribbon(mb, r, i, -hw - SHOULDER_W, -hw, 'shoulder', Y_SHOULDER, trimA, trimB, 1, true);
@@ -275,7 +290,15 @@ export function buildNodes(ctx, nodes, mb) {
         mb.triUp(c, [a[0], a[1] + Y_PAD, a[2]], [b[0], b[1] + Y_PAD, b[2]], ...P_PAD, uvOf(c), uvOf(a), uvOf(b));
       }
       // Bürgersteig-Ecken: Plattenreihen laufen um die Ecke weiter
-      for (const w of jn.walks) walkCorner(mb, w, s0, s1);
+      // Ecken, deren Mitte auf der Fahrbahn einer anderen Straße liegt (z. B. in der Fläche einer sehr nahen Nachbarkreuzung),
+      // fallen weg – sonst liegen Pflasterinseln auf der Straße
+      for (const w of jn.walks) {
+        const m = w.chain[Math.floor(w.chain.length / 2)];
+        const cx = (w.co[0] + w.sA[0] + w.sB[0] + m[0]) / 4, cz = (w.co[2] + w.sA[2] + w.sB[2] + m[2]) / 4;
+        const other = (x, z) => { const q = net.nearest(x, z, 20, (o) => o !== w.A.r && o !== w.B.r && !o.hidden && o.kind !== 'runway' && o.kind !== 'taxiway'); return !!q && q.d < q.road.w / 2 - 0.3; };
+        if (other(cx, cz) && other(w.co[0], w.co[2])) continue;
+        walkCorner(mb, w, s0, s1);
+      }
     } else {
       // Rückfall: kleine runde Fläche (Knoten mit Flug- oder Sonderstraßen)
       const R = nodePadRadius(net, n);

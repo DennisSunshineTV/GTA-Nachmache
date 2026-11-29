@@ -662,14 +662,51 @@ export class VehicleManager {
         if (a.cls === 'plane' && b.cls !== 'plane' && a.y > b.y + 5) continue;
         const aMoving = a.driver || a.ai?.moving || Math.abs(a.speed) > 2, bMoving = b.driver || b.ai?.moving || Math.abs(b.speed) > 2;
         if (!aMoving && !bMoving) { this._separate(a, b, true); continue; }
-        // Geführte Fahrzeuge halten untereinander selbst Abstand
-        if (a.rail && b.rail) continue;
+        // Geführte Fahrzeuge untereinander: nie durcheinander hindurch (siehe _railContact)
+        if (a.rail && b.rail) { this._railContact(a, b); continue; }
         this._collide(a, b);
       }
     }
   }
 
   _separate(a, b) { this._collide(a, b, true); }
+
+  // Zwei geführte Fahrzeuge berühren sich: Mit Schwung (z. B. Querverkehr in der Kreuzung) gibt es einen echten Unfall –
+  // beide verlassen die Spur, die Fahrphysik übernimmt (Schaden, Abprall, Dreher). Langsam (Auffahren, Einfädeln) hält
+  // das Fahrzeug an, das auf das andere zufährt, statt hindurchzufahren.
+  _railContact(a, b) {
+    const hit = this._overlap(a, b);
+    if (!hit) return;
+    const vn = (a.vx - b.vx) * hit.nx + (a.vz - b.vz) * hit.nz;   // < 0: aufeinander zu
+    if (vn < -3.5) {
+      a.rail = b.rail = null;
+      this._collide(a, b);
+      return;
+    }
+    for (const [c, o] of [[a, b], [b, a]]) {
+      const r = c.rail;
+      const toward = Math.sin(c.h) * (o.x - c.x) + Math.cos(c.h) * (o.z - c.z);
+      if ((r.speed > 0 && toward > 0) || (r.speed < 0 && toward < 0)) { r.speed = 0; c.speed = 0; c.vx = c.vz = 0; }
+    }
+  }
+
+  // Überlappung zweier Fahrzeug-Rechtecke (SAT): { best, nx, nz } mit Normale von b nach a, sonst null
+  _overlap(a, b) {
+    const ax = Math.sin(a.h), az = Math.cos(a.h), alx = Math.cos(a.h), alz = -Math.sin(a.h);
+    const bx = Math.sin(b.h), bz = Math.cos(b.h), blx = Math.cos(b.h), blz = -Math.sin(b.h);
+    const dx = a.x - b.x, dz = a.z - b.z;
+    let best = 1e9, nx = 0, nz = 0;
+    for (const [px, pz] of [[ax, az], [alx, alz], [bx, bz], [blx, blz]]) {
+      const rA = a.hl * Math.abs(px * ax + pz * az) + a.hw * Math.abs(px * alx + pz * alz);
+      const rB = b.hl * Math.abs(px * bx + pz * bz) + b.hw * Math.abs(px * blx + pz * blz);
+      const dist = dx * px + dz * pz;
+      const ov = rA + rB - Math.abs(dist);
+      if (ov <= 0) return null;
+      if (ov < best) { best = ov; const s = dist >= 0 ? 1 : -1; nx = px * s; nz = pz * s; }
+    }
+    if (Math.abs(a.y - b.y) > 2.5 && a.cls !== 'boat') return null;
+    return { best, nx, nz };
+  }
 
   _collide(a, b, soft = false) {
     // SAT zweier Rechtecke

@@ -221,6 +221,9 @@ const INTERIOR = [0.075, 0.075, 0.085];     // Armaturen, Boden auf Höhe der G�
 const SEAT_COL = [0.27, 0.24, 0.21];        // Sitze (dunkles Leder)
 const HEADLINER = [0.45, 0.43, 0.4];        // Dachhimmel
 const PILLAR_IN = [0.2, 0.2, 0.21];         // Innenverkleidung der Säulen
+const GLOSS_BLACK = [0.018, 0.018, 0.022];  // Säulen, Zierleisten
+const CLADDING = [0.045, 0.045, 0.05];      // Radlauf-Verkleidung, Schweller, Diffusor (matt wirkendes Schwarz)
+const LED = [1, 0.98, 0.94];                // Tagfahrlicht
 
 // Viereck so ausrichten, dass seine Vorderseite von center weg (out) bzw. zu center hin (!out) zeigt
 function quadFrom(mb, a, b, c, d, center, col, out = true) {
@@ -295,13 +298,22 @@ function carBody(p, paint) {
   const yBelt = yB;
   // Unterbau: Stationen von hinten (t=0) nach vorn (t=1); die Oberseite innerhalb der Kabine ist dunkel (Innenraum)
   const N_LOW = 7;
-  const lower = stationsFrom(15, -hl, hl, (t) => {
+  // Radausschnitte: Über jeder Achse hebt sich die Unterkante als Bogen (Radius Ra um die Radmitte) – sonst läuft der
+  // Lack mitten durch die Reifen. p.axles: [{ z, r }] (Radmitte z, Radradius r)
+  const axles = p.bare ? [] : (p.axles || [{ z: p.wb / 2, r: p.wheelR }, { z: -p.wb / 2, r: p.wheelR }]);
+  const archGap = 0.055;
+  const archY = (z) => { let y = -1; for (const a of axles) { const Ra = a.r + archGap, dz = z - a.z; if (Math.abs(dz) < Ra) y = Math.max(y, a.r + Math.sqrt(Ra * Ra - dz * dz)); } return y; };
+  const lower = stationsFrom(axles.length ? 72 : 15, -hl, hl, (t) => {
     // Höhenprofile: Heck bis Gürtel, Haube fällt zur Front ab
     const yt = t < 0.15 ? lerp(p.trunk - 0.05, p.trunk, sm(0, 0.15, t)) : t < 0.55 ? lerp(p.trunk, p.belt, sm(0.15, 0.55, t)) : lerp(p.belt, p.hood, sm(0.55, 0.85, t)) - (t > 0.92 ? (t - 0.92) * 1.1 : 0);
     const w = hw * (t < 0.04 ? 0.9 + t * 2.5 : t > 0.94 ? 1 - (t - 0.94) * 2.4 : 1) * (p.noseTaper ? lerp(1, p.noseTaper, sm(0.66, 1, t)) : 1);
     const yb = p.bottom + (t < 0.04 || t > 0.96 ? 0.1 : 0) + (p.noseLift ? p.noseLift * sm(0.7, 0.95, t) : 0);
     const bh = yt - yb;
-    return [[0, yb, 0], [w * 0.92, yb, 0], [w, yb + bh * 0.28, 0], [w * 0.985, yb + bh * 0.72, 0], [w * 0.9, yt, 0], [w * 0.84, yt + 0.004, 0], [0, yt + 0.006, 0]];
+    const z = -hl + 2 * hl * t, cap = yt - 0.08, ay = Math.min(cap, archY(z));
+    const lift = (y) => Math.max(y, ay);       // Punkte unterhalb des Radbogens auf den Bogen heben
+    let y2 = lift(yb + bh * 0.28), y3 = lift(yb + bh * 0.72);
+    if (y3 <= y2) y3 = Math.min(cap + 0.04, y2 + 0.02);
+    return [[0, lift(yb), 0], [w * 0.92, lift(yb), 0], [w, y2, 0], [w * 0.985, y3, 0], [w * 0.9, yt, 0], [w * 0.84, yt + 0.004, 0], [0, yt + 0.006, 0]];
   });
   gridLoft(body, lower, paint, { colorFn: (pt, r, j) => { const i = j < N_LOW ? j : 2 * (N_LOW - 1) - j; return i >= 5 && pt[2] > zc0 + 0.05 && pt[2] < zc1 - 0.05 ? INTERIOR : paint; } });
   // Kabine: Ebenen von der Gürtellinie bis zum Dach; jede Ebene hat ihre eigene Länge (Front- und Heckscheibe sind geneigt)
@@ -319,7 +331,8 @@ function carBody(p, paint) {
   const glassSide = (k, i) => (k === 1 || k === 2) && i > 0 && i < N - 2 && !(p.doors4 && i === 3);
   const panel = (a, b, c, d, k) => {
     const top = k === levels.length - 2;
-    quadFrom(body, a, b, c, d, ctr, top ? roofCol : paint);                // außen
+    // Säulen zwischen den Scheiben glänzend schwarz (moderne „schwebende“ Dachlinie), Dach in Lack oder Kontrastfarbe
+    quadFrom(body, a, b, c, d, ctr, top ? roofCol : (k === 1 || k === 2) && !p.paintPillars ? GLOSS_BLACK : paint);   // außen
     quadFrom(cabin, a, b, c, d, ctr, top ? HEADLINER : PILLAR_IN, false);  // innen (Dachhimmel, Säulenverkleidung)
   };
   for (const sx of [-1, 1]) {
@@ -358,28 +371,73 @@ function carBody(p, paint) {
     for (const sx of [1, -1]) tiltBox(cabin, sx * hb * 0.5, benchY + 0.02, benchZ - 0.05, 0.25, 0.17, 0.1, 0.18, SEAT_COL);
   }
   // Stoßfänger, Grill, Lichter (p.bare: eigene Front/Heck, z. B. Kabinenroller)
+  // Radkästen: dunkle Innenschale (man sieht nicht quer durchs Auto) und eine schwarze Radlauf-Leiste außen am Bogen
+  const tx = p.track / 2, ww = p.ww || 0.24;
+  for (const a of axles) {
+    const Ra = a.r + archGap, top = Math.min(archY(a.z), p.belt - 0.08);
+    body.box(0, a.r * 0.55, a.z, Math.max(0.2, 2 * (tx - ww / 2 - 0.03)), top - a.r * 0.55, 2 * Ra * 0.96, 0, ...CLADDING, { shade: false });
+    for (const sx of [-1, 1]) {
+      const xo = sx * (hw + 0.006), S = 14;
+      for (let i = 0; i < S; i++) {
+        const a0 = -Math.PI / 2 + (Math.PI * i) / S, a1 = -Math.PI / 2 + (Math.PI * (i + 1)) / S;
+        const pt = (ang, rad) => [xo, Math.min(top + 0.05, a.r + Math.cos(ang) * rad), a.z + Math.sin(ang) * rad];
+        if (a.r + Math.cos(a0) * Ra > top - 0.005 && a.r + Math.cos(a1) * Ra > top - 0.005) continue;
+        quadFrom(body, pt(a0, Ra), pt(a1, Ra), pt(a1, Ra + 0.055), pt(a0, Ra + 0.055), [0, a.r, a.z], CLADDING);
+        quadFrom(body, pt(a0, Ra), pt(a1, Ra), pt(a1, Ra + 0.055), pt(a0, Ra + 0.055), [-sx * 5, a.r, a.z], CLADDING);
+      }
+    }
+  }
   if (p.bare) return { body, glass, head, tail, cabin, lay };
   const bf = p.bottom + 0.02;
-  body.box(0, bf, hl - 0.12, p.W * 0.97, 0.22, 0.26, 0, ...dark, { shade: false });
-  body.box(0, bf, -hl + 0.12, p.W * 0.97, 0.22, 0.26, 0, ...dark, { shade: false });
-  body.box(0, p.hood - 0.32, hl - 0.03, p.W * 0.42, 0.18, 0.06, 0, ...(p.chromeGrille ? chrome : dark));
-  body.box(0, p.bottom + 0.14, hl - 0.015, p.W * 0.5, 0.1, 0.05, 0, ...dark);
+  const zF = axles.length ? Math.max(...axles.map((a) => a.z)) : hl * 0.6, zR = axles.length ? Math.min(...axles.map((a) => a.z)) : -hl * 0.6;
+  const rF = axles.length ? axles[0].r + archGap + 0.07 : 0.4;
+  // Stoßfänger in Wagenfarbe, darunter schwarzer Spoiler/Diffusor mit Lufteinlass
+  body.box(0, bf + 0.06, hl - 0.12, p.W * 0.96, 0.2, 0.26, 0, ...paint);
+  body.box(0, bf + 0.06, -hl + 0.12, p.W * 0.96, 0.2, 0.26, 0, ...paint);
+  body.box(0, bf - 0.01, hl - 0.1, p.W * 0.9, 0.08, 0.26, 0, ...CLADDING, { shade: false });
+  body.box(0, bf - 0.01, -hl + 0.1, p.W * 0.9, 0.08, 0.26, 0, ...CLADDING, { shade: false });
+  for (let i = -2; i <= 2; i++) body.box(i * 0.11, bf, -hl - 0.01, 0.02, 0.08, 0.04, 0, ...GLOSS_BLACK);   // Diffusor-Lamellen
+  // Kühlergrill: breite flache Öffnung (Luxus: Chrom-Rahmen), Lufteinlass unten
+  body.box(0, p.hood - 0.3, hl - 0.03, p.W * 0.5, 0.14, 0.06, 0, ...GLOSS_BLACK);
+  if (p.chromeGrille) { body.box(0, p.hood - 0.31, hl - 0.035, p.W * 0.52, 0.16, 0.05, 0, ...chrome); body.box(0, p.hood - 0.3, hl - 0.025, p.W * 0.49, 0.14, 0.06, 0, ...GLOSS_BLACK); }
+  body.box(0, bf + 0.09, hl + 0.005, p.W * 0.56, 0.08, 0.02, 0, ...GLOSS_BLACK);
   // Kennzeichen
-  body.box(0, p.bottom + 0.34, hl + 0.02, 0.5, 0.12, 0.012, 0, 0.9, 0.9, 0.86, { noBottom: true });
-  body.box(0, p.bottom + 0.36, -hl - 0.02, 0.5, 0.12, 0.012, 0, 0.9, 0.9, 0.86, { noBottom: true });
+  body.box(0, bf + 0.18, hl + 0.02, 0.5, 0.11, 0.012, 0, 0.9, 0.9, 0.86, { noBottom: true });
+  body.box(0, p.trunk - 0.42, -hl - 0.02, 0.5, 0.11, 0.012, 0, 0.9, 0.9, 0.86, { noBottom: true });
+  // Lichter: schmale LED-Scheinwerfer mit Tagfahrlicht-Leiste, hinten durchgehendes Leuchtband
+  head.box(0, p.hood - 0.115, hl - 0.035, p.W * 0.56, 0.022, 0.05, 0, ...LED, { shade: false });
+  tail.box(0, p.trunk - 0.17, -hl + 0.025, p.W * 0.8, 0.03, 0.05, 0, 0.85, 0.03, 0.03, { shade: false });
   for (const sx of [-1, 1]) {
-    head.box(sx * hw * 0.68, p.hood - 0.22, hl - 0.05, hw * 0.4, 0.12, 0.08, 0, 1, 0.95, 0.85, { shade: false });
-    tail.box(sx * hw * 0.7, p.trunk - 0.22, -hl + 0.04, hw * 0.46, 0.11, 0.07, 0, 0.9, 0.04, 0.04, { shade: false });
-    // Spiegel
-    body.box(sx * (hw * 0.93 + 0.08), yBelt + 0.05, zc1 - 0.15, 0.14, 0.1, 0.18, 0, ...paint);
-    // Auspuff
-    body.cylinder(sx * hw * 0.5, p.bottom + 0.02, -hl - 0.04, 0.045, 0.045, 0.14, 8, ...chrome);
+    body.box(sx * hw * 0.7, p.hood - 0.18, hl - 0.055, hw * 0.5, 0.09, 0.07, 0, ...GLOSS_BLACK);   // Scheinwerfergehäuse
+    head.box(sx * hw * 0.7, p.hood - 0.165, hl - 0.045, hw * 0.46, 0.06, 0.06, 0, ...LED, { shade: false });
+    head.box(sx * hw * 0.86, p.hood - 0.155, hl - 0.04, hw * 0.12, 0.035, 0.06, 0, 1, 0.6, 0.1, { shade: false });   // Blinker
+    tail.box(sx * hw * 0.74, p.trunk - 0.23, -hl + 0.035, hw * 0.4, 0.09, 0.06, 0, 0.9, 0.04, 0.04, { shade: false });
+    // Außenspiegel (schwarzes Gehäuse auf dünnem Arm)
+    body.box(sx * (hw * 0.93 + 0.03), yBelt + 0.02, zc1 - 0.22, 0.05, 0.04, 0.08, 0, ...GLOSS_BLACK);
+    body.box(sx * (hw * 0.93 + 0.11), yBelt + 0.02, zc1 - 0.2, 0.14, 0.1, 0.16, 0, ...GLOSS_BLACK);
+    // Schweller zwischen den Radläufen
+    const sl = zF - zR - 2 * rF;
+    if (sl > 0.3) body.box(sx * (hw * 0.93), p.bottom - 0.005, (zF + zR) / 2, 0.1, 0.12, sl, 0, ...CLADDING, { shade: false });
+    // Türfugen und bündige Türgriffe
+    const xs = sx * (hw * 0.995 + 0.004), y0 = p.bottom + 0.14, y1 = p.belt - 0.03;
+    const doors = p.doors4 ? [zc1 - 0.08, (zc0 + zc1) / 2 + 0.05, zc0 + 0.1] : [zc1 - 0.08, zc0 + 0.12];
+    for (const dz of doors) if (dz < zF - rF + 0.05 && dz > zR + rF - 0.05) body.box(xs, y0, dz, 0.008, y1 - y0, 0.012, 0, ...GLOSS_BLACK, { noTop: true, noBottom: true });
+    for (let i = 0; i < doors.length - 1; i++) body.box(xs, p.belt - 0.13, doors[i + 1] + 0.3, 0.012, 0.025, 0.16, 0, ...chrome);
+    // Endrohre im Diffusor
+    body.box(sx * hw * 0.55, bf + 0.005, -hl + 0.01, 0.13, 0.06, 0.06, 0, ...chrome);
   }
   if (p.spoiler) {
     for (const sx of [-1, 1]) body.box(sx * hw * 0.6, p.trunk - 0.02, -hl + 0.26, 0.05, 0.2, 0.12, 0, ...dark);
     body.box(0, p.trunk + 0.17, -hl + 0.24, p.W * 0.9, 0.04, 0.32, 0, ...(p.spoilerCol || dark));
   }
-  if (p.roofRails) for (const sx of [-1, 1]) body.box(sx * hw * 0.72, p.roof + 0.0, (zc0 + zc1) / 2, 0.05, 0.05, (zc1 - zc0) * 0.8, 0, ...chrome);
+  if (p.roofRails) {
+    // Dachreling nur so lang wie das Dach (Front- und Heckscheibe sind geneigt), flach auf zwei Füßen
+    const r0 = zc0 + p.rakeR + 0.12, r1 = zc1 - p.rakeF - 0.12, rx = hb * 0.66;
+    for (const sx of [-1, 1]) {
+      body.box(sx * rx, p.roof + 0.035, (r0 + r1) / 2, 0.045, 0.035, r1 - r0, 0, ...GLOSS_BLACK);
+      for (const z of [r0 + 0.05, r1 - 0.05]) body.box(sx * rx, p.roof - 0.01, z, 0.05, 0.05, 0.08, 0, ...GLOSS_BLACK);
+    }
+  }
   if (p.stripes) {
     body.box(-0.2, p.hood + 0.005, hl * 0.45, 0.12, 0.01, hl, 0, 0.95, 0.95, 0.95, { noBottom: true }); body.box(0.2, p.hood + 0.005, hl * 0.45, 0.12, 0.01, hl, 0, 0.95, 0.95, 0.95, { noBottom: true });
   }
@@ -406,13 +464,14 @@ const CAR_DEFS = {
 // ---------- Typbeschreibungen ----------
 // Einheitliches Ergebnis: { parts: {body, glass, head, tail, cabin?}, wheels:[{x,y,z,r,w,steer}], hw, hl, h, seat:{x,y,z}, extras, clear?, recline? }
 function buildCar(type, paint, rng) {
-  const p = CAR_DEFS[type];
+  const ww = type === 'suv' ? 0.3 : type === 'sports' ? 0.34 : 0.24;
+  const shiftF = type === 'van' ? 0.15 : 0.0;
+  const p0 = CAR_DEFS[type];
+  const p = { ...p0, ww, axles: [{ z: p0.wb / 2 + shiftF, r: p0.wheelR }, { z: -p0.wb / 2 - shiftF, r: p0.wheelR }] };
   const { body, glass, head, tail, cabin, lay } = carBody(p, paint);
   const hl = p.L / 2;
   const wheels = [];
   const wz = p.wb / 2, tx = p.track / 2;
-  const ww = type === 'suv' ? 0.3 : type === 'sports' ? 0.34 : 0.24;
-  const shiftF = type === 'van' ? 0.15 : 0.0;
   for (const [x, z, steer] of [[-tx, wz + shiftF, true], [tx, wz + shiftF, true], [-tx, -wz + shiftF * -1, false], [tx, -wz - shiftF, false]]) wheels.push({ x, y: p.wheelR, z, r: p.wheelR, w: ww, steer, left: x < 0 });
   const extras = {};
   if (type === 'taxi') {
@@ -575,7 +634,7 @@ function cabinScooter(paint) {
 }
 
 function pickup(paint) {
-  const p = { L: 5.4, W: 2.0, bottom: 0.25, belt: 1.05, hood: 1.05, trunk: 1.0, roof: 1.85, cabin: [0.3, 0.6], rakeF: 0.5, rakeR: 0.05, wheelR: 0.42, wb: 3.3, track: 1.7, roofRails: false, bPillar: 0 };
+  const p = { L: 5.4, W: 2.0, bottom: 0.25, belt: 1.05, hood: 1.05, trunk: 1.0, roof: 1.85, cabin: [0.3, 0.6], rakeF: 0.5, rakeR: 0.05, wheelR: 0.42, wb: 3.3, track: 1.7, roofRails: false, bPillar: 0, ww: 0.3, axles: [{ z: 1.65, r: 0.42 }, { z: -1.65, r: 0.42 }] };
   const { body, glass, head, tail, cabin, lay } = carBody(p, paint);
   // Ladefläche: dunkle Wanne
   body.box(0, 0.95, -1.4, 1.7, 0.04, 1.9, 0, 0.1, 0.1, 0.1);

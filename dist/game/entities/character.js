@@ -5,6 +5,9 @@ import { WEAPONS, makeWeaponModel, MUZZLE } from '../combat/weapons.js';
 import { clamp, lerp, wrapPi, damp, dampAngle, mulberry32 } from '../util.js';
 import { waveHeight } from '../render/water.js';
 
+// Fahrzeuge ohne Kabine: Fahrer und Mitfahrer sitzen sichtbar darauf (auch Verkehr und Polizei, nicht nur der Spieler)
+const OPEN_SEAT = new Set(['moto', 'tractor', 'forklift', 'speedboat', 'jetski', 'excavator']);
+
 let NEXT_ID = 1;
 const WALK = 1.9, RUN = 4.3, SPRINT = 6.9, SWIM = 2.0;
 const _seatV = new THREE.Vector3();
@@ -293,12 +296,13 @@ export class Character {
     // Im geschlossenen Auto sitzen die Insassen sichtbar hinter den klaren Scheiben (Gesichter erkennt man aus der Nähe)
     const veh = this.state === 'vehicle' ? this.vehicle : null;
     const seated = !!(veh && veh.dims.cabin && veh.alive && !veh.exploded);
-    if (veh && !this.showInVehicle && !seated) { if (this.human) this.human.group.visible = false; this.visible = false; return; }
-    if (seated && !this.isPlayer && d2 > 85 * 85) {
+    const rider = !!(veh && OPEN_SEAT.has(veh.type) && veh.alive && !veh.exploded);   // z. B. Motorrad: Fahrer sitzt sichtbar
+    if (veh && !this.showInVehicle && !seated && !rider) { if (this.human) this.human.group.visible = false; this.visible = false; return; }
+    if ((seated || rider) && !this.isPlayer && d2 > 85 * 85) {
       if (this.human) { this.human.group.visible = false; if (this.noHuman && d2 > 130 * 130) this.dropHuman(); }
       this.visible = false; return;
     }
-    if (!this.human) this.ensureHuman(seated);
+    if (!this.human) this.ensureHuman(seated || rider);
     if (!this.human) return;
     const H = this.human;
     H.group.visible = true; this.visible = true;

@@ -8,7 +8,7 @@ import { ChunkManager } from './render/chunks.js';
 import { PropSystem } from './render/props.js';
 import { DetailBuilder, buildSkyline } from './render/detail.js';
 import { buildWorldData } from './world/worldgen.js';
-import { Game } from './game.js';
+import { Game, SAVE_VERSION } from './game.js';
 import { UI } from './ui/ui.js';
 import { AudioSystem } from './audio/audio.js';
 import { loadSettings } from './ui/panels.js';
@@ -18,26 +18,76 @@ import { Shops } from './story/shops.js';
 import { buildSatelliteData } from './ui/satellite.js';
 import { Underwater } from './render/underwater.js';
 import { Multiplayer } from './net/multiplayer.js';
+import { createVehicleObject, VEHICLE_TYPES } from './entities/vehicle_models.js';
+import { makeWeaponModel, WEAPON_ORDER } from './combat/weapons.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const frame = () => new Promise((r) => { requestAnimationFrame(() => r()); setTimeout(r, 120); });
 
+// Fahrzeuge, die Verkehr, Parkplätze und Polizei später erzeugen – jede Lackierung hat eigene Geometrie (bodyGeoCache)
+const WARM_VEHICLES = ['compact', 'suv', 'sports', 'luxury', 'coupe', 'van', 'pickup', 'taxi', 'econelo', 'moto', 'police', 'bus', 'truck'];
+
 async function warmUp(game, engine, progress) {
-  const R = engine.renderer;
+  const R = engine.renderer, scene = engine.scene;
   progress(0.95, 'Grafik vorbereiten …'); await tick();
   game.update(1 / 60);                                   // Figuren und Fahrzeuge bekommen ihre Modelle
+
+  // Modelle, die erst im Spiel auftauchen (Verkehr, Polizei, Waffen), schon jetzt bauen: Die Geometrie landet im Zwischenspeicher
+  // und wird unten mit auf die Grafikkarte geladen – sonst baut das Spiel sie beim ersten Erscheinen und stockt kurz
+  const spare = new THREE.Group();
+  spare.position.set(game.player.x, game.player.y - 60, game.player.z);   // unter dem Boden, nur für diesen einen Durchgang
+  let built = 0;
+  for (const type of WARM_VEHICLES) {
+    const T = VEHICLE_TYPES[type];
+    if (!T) continue;
+    const n = T.fixedPaint ? 1 : (T.paint || [0]).length;
+    for (let i = 0; i < n; i++) {
+      try { spare.add(createVehicleObject(type, i).group); } catch (e) { console.warn('Vorladen', type, e); }
+      if (++built % 6 === 0) { progress(0.95 + 0.01 * built / 90, 'Fahrzeuge vorbereiten …'); await tick(); }
+    }
+  }
+  for (const id of WEAPON_ORDER) { const m = makeWeaponModel(id); if (m) spare.add(m); }
+  scene.add(spare);
+
+  // Alles einmal sichtbar und ohne Sichtkegel-Prüfung: So werden auch die Shader versteckter Objekte (Tresor-Inhalt, Regen,
+  // Effekte, Marker …) übersetzt und die Geometrie der ganzen Umgebung hochgeladen – nicht erst, wenn man die Kamera dreht.
+  // Lichter bleiben unangetastet: Eine andere Lichtanzahl würde alle Shader ein zweites Mal übersetzen.
+  const hidden = [], culled = [];
+  scene.traverse((o) => {
+    if (o.isLight) return;
+    if (!o.visible) { hidden.push(o); o.visible = true; }
+    if (o.frustumCulled) { culled.push(o); o.frustumCulled = false; }
+  });
   const seen = new Set();
-  engine.scene.traverse((o) => {
+  scene.traverse((o) => {
     const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
     for (const m of ms) for (const k in m) { const t = m[k]; if (t && t.isTexture && !seen.has(t)) { seen.add(t); try { R.initTexture(t); } catch { /* z. B. Render-Ziele */ } } }
   });
   progress(0.96, 'Shader übersetzen …'); await tick();
-  try { await Promise.race([R.compileAsync(engine.scene, engine.camera), new Promise((r) => setTimeout(r, 20000))]); } catch (e) { console.warn('Shader-Vorbereitung:', e); }
+  try { await Promise.race([R.compileAsync(scene, engine.camera), new Promise((r) => setTimeout(r, 20000))]); } catch (e) { console.warn('Shader-Vorbereitung:', e); }
+  progress(0.965, 'Grafikspeicher füllen …'); await tick();
+  try { game.render(1 / 60); } catch (e) { console.warn('Vorab-Bild:', e); }
+  await frame();
+  for (const o of hidden) o.visible = false;
+  for (const o of culled) o.frustumCulled = true;
+  scene.remove(spare);                                   // Geometrie bleibt im Zwischenspeicher und auf der Grafikkarte
+
   for (let i = 0; i < 10; i++) {
     game.update(1 / 60); game.render(1 / 60);
     progress(0.97 + i * 0.0025, 'Letzter Feinschliff …');
     await frame();
   }
+}
+
+// Alter Spielstand → Start vor dem Bett: Position wie beim neuen Spiel, Pistole zurück in den Tresor, kein Fahrzeug unterm Hintern
+function freshStartSave(d, start) {
+  const weapons = { ...(d.weapons || {}) };
+  delete weapons.pistol;
+  return {
+    ...d, x: start.x, z: start.z, h: start.heading, vehicle: null,
+    weapons, cur: d.cur && d.cur !== 'pistol' && weapons[d.cur] ? d.cur : 'fists',
+    owned: { ...(d.owned || {}), safeTaken: false },
+  };
 }
 
 export async function startGame(container, opts = {}) {
@@ -68,8 +118,14 @@ export async function startGame(container, opts = {}) {
   game.userName = opts.userName || 'Spieler';
   window.__game = game;
 
+  // Spielstand von vor dem Start im Schlafzimmer (Version < 2): wurde im neuen Spielablauf noch nie gespeichert – also wie ein
+  // neues Spiel vor dem Bett beginnen, ohne Pistole (die liegt wieder im Tresor). Geld, Missionen und Besitz bleiben erhalten.
+  let save = opts.save && opts.save.save ? opts.save.save : null;
+  const legacy = !!(save && !opts.mp && ctx.home && !(save.v >= SAVE_VERSION));
+
   // Start-Position und Gelände laden (Multiplayer: am Hafen von Palma)
-  const start = opts.start || (opts.mp ? game.mpStartPosition(opts.mp.you?.id || 0) : game.startPosition());
+  const start = (!legacy && opts.start) || (opts.mp ? game.mpStartPosition(opts.mp.you?.id || 0) : game.startPosition());
+  if (legacy) save = freshStartSave(save, start);
   engine.camera.position.set(start.x, 40, start.z);
   chunks.update({ x: start.x, z: start.z });
   const total = chunks.queue.length;
@@ -102,7 +158,11 @@ export async function startGame(container, opts = {}) {
     game.owned.vehicles.push({ type: 'compact', paint: 0 });
     game.shops.spawnOwned(0);
   }
-  if (opts.save && opts.save.save) { game.restore(opts.save.save); game.home.fillGarage(); }   // eigene Autos stehen in der Garage
+  if (save) {
+    game.restore(save);
+    if (legacy && !game.owned.vehicles.length) game.owned.vehicles.push({ type: 'compact', paint: 0 });   // wie beim neuen Spiel
+    game.home.fillGarage();                    // eigene Autos stehen in der Garage
+  }
   if (opts.setup) await opts.setup(game, start);
   // Welt beleben
   game.player.updateCamera(0);

@@ -566,6 +566,12 @@ export function buildHomeDeck(ctx, hAt, B, colliders) {
   const insideOther = (px, pz, self) => rects.some((o, i) => i !== self && px > o[0] - 0.001 && px < o[1] + 0.001 && pz > o[2] - 0.001 && pz < o[3] + 0.001)
     || blocked.some((o) => px > o[0] && px < o[1] && pz > o[2] && pz < o[3])
     || (drive && Math.abs(px - dc) < dhw && pz < fore[2] && pz > fore[2] - 0.8);
+  // 1) Außenkanten sammeln (Abschnitte jeder Rechteckseite, die nicht an eine andere Fläche/Hauswand grenzen), Enden auf die
+  //    echten Kanten einrasten und gerade Fortsetzungen zusammenfassen – so entsteht ein durchgehender Umriss
+  const snapX = [...rects.flatMap((r) => [r[0], r[1]]), ...blocked.flatMap((b) => [b[0], b[1]]), ...(drive ? [dc - dhw, dc + dhw] : [])];
+  const snapZ = [...rects.flatMap((r) => [r[2], r[3]]), ...blocked.flatMap((b) => [b[2], b[3]])];
+  const snap = (v, list) => { let best = v, bd = 0.12; for (const c2 of list) { const d = Math.abs(c2 - v); if (d < bd) { bd = d; best = c2; } } return best; };
+  let edges = [];
   rects.forEach((r, ri) => {
     const [x0, x1, z0, z1] = r;
     for (const [ax, az, bx, bz, ox, oz] of [[x0, z0, x1, z0, 0, -1], [x0, z1, x1, z1, 0, 1], [x0, z0, x0, z1, -1, 0], [x1, z0, x1, z1, 1, 0]]) {
@@ -578,22 +584,55 @@ export function buildHomeDeck(ctx, hAt, B, colliders) {
           const t0 = start, t1 = i / n;
           start = null;
           if ((t1 - t0) * len < 0.3) continue;
-          const m = Math.max(1, Math.ceil((t1 - t0) * len / 0.9));
-          for (let q = 0; q < m; q++) {
-            const u0 = t0 + ((t1 - t0) * q) / m, u1 = t0 + ((t1 - t0) * (q + 1)) / m;
-            const at = (u, inset, lift) => { const lx = ax + (bx - ax) * u - ox * inset, lz = az + (bz - az) * u - oz * inset, w = k.W(lx, lz); return [w[0], Y(lx, lz) + lift, w[1]]; };
-            wood.quadUp(at(u0, 0, 0.004), at(u0, 0.2, 0.004), at(u1, 0.2, 0.004), at(u1, 0, 0.004), ...BORDER, 0, u0 * len, 0.4, u1 * len);
-            const lq = [at(u0, 0.215, 0.007), at(u1, 0.215, 0.007), at(u1, 0.27, 0.007), at(u0, 0.27, 0.007)];
-            B.led.quadUp(lq[0], lq[1], lq[2], lq[3], ...LED_HOT);
-            k.glowLine(at(u0, -0.28, 0.012), at(u1, -0.28, 0.012), at(u1, 0.78, 0.012), at(u0, 0.78, 0.012), [0.8, 0.46, 0.17]);
-            // Stirnbrett nach außen
-            const a2 = at(u0, 0, 0.004), b3 = at(u1, 0, 0.004);
-            quadFacing(wood, a2, b3, [b3[0], b3[1] - DECK_LIFT - 0.12, b3[2]], [a2[0], a2[1] - DECK_LIFT - 0.12, a2[2]], k.D(ox, 0, oz), BORDER);
-          }
+          const horiz = oz !== 0, list = horiz ? snapX : snapZ;
+          const p0 = snap((horiz ? ax : az) + ((horiz ? bx - ax : bz - az) * t0), list), p1 = snap((horiz ? ax : az) + ((horiz ? bx - ax : bz - az) * t1), list);
+          edges.push(horiz ? { ax: p0, az, bx: p1, bz: az, ox, oz } : { ax, az: p0, bx: ax, bz: p1, ox, oz });
         }
       }
     }
   });
+  const same = (a, b2) => Math.abs(a - b2) < 0.02;
+  for (let merged = true; merged;) {
+    merged = false;
+    outer: for (const e of edges) for (const f of edges) {
+      if (e === f || e.ox !== f.ox || e.oz !== f.oz) continue;
+      // gleiche Linie, und f beginnt innerhalb von e oder direkt an dessen Ende (berührend oder überlappend)
+      const line = e.oz ? same(e.az, f.az) : same(e.ax, f.ax);
+      const touch = e.oz ? f.ax >= e.ax - 0.02 && f.ax <= e.bx + 0.02 : f.az >= e.az - 0.02 && f.az <= e.bz + 0.02;
+      if (line && touch) {
+        e.bx = Math.max(e.bx, f.bx); e.bz = Math.max(e.bz, f.bz);
+        edges = edges.filter((x) => x !== f); merged = true; break outer;
+      }
+    }
+  }
+  // Seiten der Zufahrt nur als Eckpartner (gezeichnet werden sie unten mit der Zufahrt)
+  const partners = [...edges];
+  if (drive) for (const sg of [-1, 1]) partners.push({ ax: dc + sg * dhw, az: fore[2] - 5, bx: dc + sg * dhw, bz: fore[2], ox: sg, oz: 0, side: true });
+  // 2) Gehrung an jeder Ecke: Ein Streifen im Abstand ins von der Kante endet bei P − o·ins − o2·ins (o, o2 = Außennormalen
+  //    der beiden Kanten). Das kürzt an Außenecken und verlängert an Innenecken – Randdiele, LED-Band und Lichtschein
+  //    stoßen dadurch sauber aneinander. Offene Enden (Hauswand, Treppe, Straße) bleiben gerade.
+  const cornerAt = (e, px, pz) => partners.find((f) => f !== e && f.ox * e.ox + f.oz * e.oz === 0 && ((same(f.ax, px) && same(f.az, pz)) || (same(f.bx, px) && same(f.bz, pz))));
+  for (const e of edges) {
+    const len = Math.hypot(e.bx - e.ax, e.bz - e.az);
+    if (len < 0.05) continue;
+    const c0 = cornerAt(e, e.ax, e.az), c1 = cornerAt(e, e.bx, e.bz);
+    const endAt = (px, pz, cn, ins) => [px - e.ox * ins - (cn ? cn.ox * ins : 0), pz - e.oz * ins - (cn ? cn.oz * ins : 0)];
+    const at = (u, ins, lift) => {
+      const a = endAt(e.ax, e.az, c0, ins), b2 = endAt(e.bx, e.bz, c1, ins);
+      const lx = a[0] + (b2[0] - a[0]) * u, lz = a[1] + (b2[1] - a[1]) * u, w = k.W(lx, lz);
+      return [w[0], Y(lx, lz) + lift, w[1]];
+    };
+    const m = Math.max(1, Math.ceil(len / 0.9));
+    for (let q = 0; q < m; q++) {
+      const u0 = q / m, u1 = (q + 1) / m;
+      wood.quadUp(at(u0, 0, 0.004), at(u0, 0.2, 0.004), at(u1, 0.2, 0.004), at(u1, 0, 0.004), ...BORDER, 0, u0 * len, 0.4, u1 * len);
+      B.led.quadUp(at(u0, 0.215, 0.007), at(u1, 0.215, 0.007), at(u1, 0.27, 0.007), at(u0, 0.27, 0.007), ...LED_HOT);
+      k.glowLine(at(u0, -0.28, 0.012), at(u1, -0.28, 0.012), at(u1, 0.78, 0.012), at(u0, 0.78, 0.012), [0.8, 0.46, 0.17]);
+      // Stirnbrett nach außen
+      const a2 = at(u0, 0, 0.004), b3 = at(u1, 0, 0.004);
+      quadFacing(wood, a2, b3, [b3[0], b3[1] - DECK_LIFT - 0.12, b3[2]], [a2[0], a2[1] - DECK_LIFT - 0.12, a2[2]], k.D(e.ox, 0, e.oz), BORDER);
+    }
+  }
 
   // Zufahrt: eigener sauberer Linienzug – zuerst gerade vom Vorplatz weg (Bretter wie auf dem Vorplatz, gleiches
   // Raster), dann entlang der Straße. An jedem Knick stoßen die Teilstücke auf Gehrung (Winkelhalbierende) aneinander:
@@ -687,11 +726,16 @@ export function buildHomeDeck(ctx, hAt, B, colliders) {
       // Randdielen, LED-Band, Lichtschein, Stirnbrett und Unterlage – jeweils von Gehrung zu Gehrung
       for (const sg of [-1, 1]) {
         const lats = { o: sg * hw, i: sg * (hw - 0.2), l0: sg * (hw - 0.215), l1: sg * (hw - 0.27), g0: sg * (hw + 0.28), g1: sg * (hw - 0.78) };
-        const span = (lat, u) => g.tS(lat) + (g.tE(lat) - g.tS(lat)) * u;
+        // Am Vorplatz (erstes Stück) stoßen Randdiele, LED-Band und Lichtschein auf Gehrung an die Vorderkante des Vorplatzes:
+        // Ein Streifen im Abstand ins vom Zufahrtsrand beginnt ins weit innerhalb des Vorplatzes – dort trifft er dessen Band
+        const tS = (lat) => (si === 0 ? -(hw - Math.abs(lat)) : g.tS(lat));
+        const span = (lat, u) => tS(lat) + (g.tE(lat) - tS(lat)) * u;
+        const spanU = (lat, u) => g.tS(lat) + (g.tE(lat) - g.tS(lat)) * u;
         const lenO = g.tE(lats.o) - g.tS(lats.o), m = Math.max(1, Math.ceil(Math.max(lenO, g.l) / 0.9));
         for (let q = 0; q < m; q++) {
           const u0 = q / m, u1 = (q + 1) / m;
           const P = (lat, u, lift) => g.at(span(lat, u), lat, lift);
+          const PU = (lat, u, lift) => g.at(spanU(lat, u), lat, lift);
           wood.quadUp(P(lats.o, u0, 0.004), P(lats.i, u0, 0.004), P(lats.i, u1, 0.004), P(lats.o, u1, 0.004), ...BORDER, 0, span(lats.o, u0), 0.4, span(lats.o, u1));
           B.led.quadUp(P(lats.l0, u0, 0.007), P(lats.l0, u1, 0.007), P(lats.l1, u1, 0.007), P(lats.l1, u0, 0.007), ...LED_HOT);
           wk.glowLine(P(lats.g0, u0, 0.012), P(lats.g0, u1, 0.012), P(lats.g1, u1, 0.012), P(lats.g1, u0, 0.012), [0.8, 0.46, 0.17]);
@@ -700,7 +744,7 @@ export function buildHomeDeck(ctx, hAt, B, colliders) {
           // Unterlage fein unterteilt (sonst ragt sie auf gewölbtem Boden zwischen den Eckpunkten durch die Bretter)
           for (let e = 0; e < 4; e++) {
             const la = (lats.o * e) / 4, lb = (lats.o * (e + 1)) / 4;
-            under.quadUp(P(la, u0, -0.04), P(la, u1, -0.04), P(lb, u1, -0.04), P(lb, u0, -0.04), 0.09, 0.06, 0.045);
+            under.quadUp(PU(la, u0, -0.04), PU(la, u1, -0.04), PU(lb, u1, -0.04), PU(lb, u0, -0.04), 0.09, 0.06, 0.045);
           }
         }
       }

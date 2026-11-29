@@ -219,7 +219,8 @@ export class TrafficManager {
     a.blocked = block && Math.abs(r.speed) < 0.6 && !a.redWait ? a.blocked + dt : Math.max(0, a.blocked - dt * 2);
     if (block && a.blocked > 4) {
       const o = block.vehicle;
-      if (o && o.rail) { if (v.id < o.id || a.blocked > 10) { a.ghost = 3; a.blocked = 0; } }
+      // nie durch das andere Fahrzeug hindurch: einer (kleinere Nummer, sonst nach längerem Warten) setzt zurück und weicht aus
+      if (o && o.rail) { if (v.id < o.id || a.blocked > 10) { a.pass = 9; a.passing = o; a.blocked = 0; v.horn = 0.3; } }
       else if (o && a.blocked > 5) { a.pass = 9; a.passing = o; a.ghost = 0; a.blocked = 0; v.horn = 0.3; }
       else if (!o) {
         // Hupen: Passanten gehen aus dem Weg; um alle anderen wird nach längerem Warten herumgefahren
