@@ -73,11 +73,11 @@ export class Game {
   }
 
   // ---------- Start ----------
-  // Neues Spiel: Start am eigenen Strandhaus (auf der Terrasse vor der Tür, Blick aufs Meer);
+  // Neues Spiel: Start im Schlafzimmer des Strandhauses vor dem Bett (Fäuste, die Pistole liegt im Tresor);
   // ohne Strandhaus am Hafen von Palma. Spielstände starten dort, wo gespeichert wurde.
   startPosition() {
     const home = this.ctx.home;
-    if (home) return { x: home.door.x, z: home.door.z, heading: home.rot, road: null };
+    if (home) { const s = home.wake || home.door; return { x: s.x, z: s.z, heading: home.rot, road: null }; }
     const poi = this.ctx.pois.find((p) => p.id === 'palma.harbor') || this.ctx.pois.find((p) => p.type === 'city');
     const nr = this.ctx.net.nearest(poi.x, poi.z, 250, (r) => r.kind === 'promenade' || r.kind === 'street');
     const x = nr ? nr.x : poi.x, z = nr ? nr.z : poi.z;

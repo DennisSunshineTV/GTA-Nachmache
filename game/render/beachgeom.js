@@ -492,7 +492,8 @@ export function addBeachPart(b, B) {
 }
 
 // ---------- Holzflächen am Strandhaus ----------
-// Terrasse, Stege, Vorplatz und die Zufahrt: dunkle Dielen quer zur Laufrichtung, außen eine dunkle Randdiele mit
+// Terrasse, Stege, Vorplatz: eine durchgehende Dielenfläche (ein Raster, alle Bretter parallel zur Hausfront); die Zufahrt
+// folgt mit Brettern quer zur Fahrtrichtung und Gehrungsstößen an den Knicken. Außen eine dunkle Randdiele mit
 // eingelassenem LED-Band, daneben Pollerleuchten und Pflanzkübel; Palmen werden von unten angestrahlt.
 // Die Wege darunter (Straßenart deck, hidden) formen nur das Gelände.
 export function buildHomeDeck(ctx, hAt, B, colliders) {
@@ -507,45 +508,64 @@ export function buildHomeDeck(ctx, hAt, B, colliders) {
   const BORDER = [DECKC[0] * 0.62, DECKC[1] * 0.62, DECKC[2] * 0.62];
   const shadeOf = (a, b2) => { const t = 0.84 + hash2(a, b2) * 0.28; return [DECKC[0] * t, DECKC[1] * t * 0.99, DECKC[2] * t * 0.97]; };
 
-  // Dielen je Fläche: Richtung 'x' = Bretter laufen in x (quer zu einem Weg in z), 'z' umgekehrt; versetzte Stöße
-  rects.forEach((r, ri) => {
-    const [x0, x1, z0, z1, dir] = r;
-    const alongX = dir === 'x';
-    const across = alongX ? z1 - z0 : x1 - x0, a0 = alongX ? z0 : x0, l0 = alongX ? x0 : z0, l1 = alongX ? x1 : z1;
-    const n = Math.max(1, Math.round(across / BOARD)), pitch = across / n;
-    for (let i = 0; i < n; i++) {
-      const a = a0 + i * pitch + BGAP / 2, b2 = a0 + (i + 1) * pitch - BGAP / 2;
-      let l = l0, j = 0;
-      while (l < l1 - 0.02) {
-        let le = Math.min(l1, l + (j === 0 ? 0.7 + hash2(i + ri * 97, 3) * 2.4 : 1.9 + hash2(i + ri * 97, j * 7) * 2.2));
-        if (l1 - le < 0.5) le = l1;
-        const p0 = l + (j ? BGAP / 2 : 0), p1 = le - (le < l1 ? BGAP / 2 : 0);
-        const col = shadeOf(i * 7 + ri * 331, j * 13 + 1), uo = hash2(i, j + ri) * 0.6;
-        const m = Math.max(1, Math.ceil((p1 - p0) / 1.0));
-        for (let q = 0; q < m; q++) {
-          const s0 = p0 + ((p1 - p0) * q) / m, s1 = p0 + ((p1 - p0) * (q + 1)) / m;
-          const pt = (lng, acr) => { const lx = alongX ? lng : acr, lz = alongX ? acr : lng, w = k.W(lx, lz); return [w[0], Y(lx, lz), w[1]]; };
-          wood.quadUp(pt(s0, a), pt(s0, b2), pt(s1, b2), pt(s1, a), col[0], col[1], col[2], uo, s0, uo + (b2 - a) / 0.5, s1);
+  // Eine durchgehende Dielenfläche: alle Bretter laufen in dieselbe Richtung (lokal x, parallel zur Hausfront) und
+  // liegen in einem gemeinsamen Raster. Zeilen und Stöße gehören zur Zeile, nicht zur Teilfläche – deshalb laufen die
+  // Bretter über die Übergänge zwischen Terrasse, Stegen und Vorplatz einfach weiter (keine Naht, kein Richtungswechsel).
+  const drive = home.deck.drive != null ? ctx.net.roads[home.deck.drive] : null;
+  const fore = rects[home.deck.forecourt ?? 3];
+  const dc = home.deck.driveX ?? 12.2, dhw = drive ? drive.w / 2 : 3.2;
+  const z0g = fore[2];                                 // Rasterursprung = Vorderkante des Vorplatzes (dort setzt die Zufahrt an)
+  const zEdges = [...new Set(rects.flatMap((r) => [r[2], r[3]]))];
+  const zMin = Math.min(...rects.map((r) => r[2])), zMax = Math.max(...rects.map((r) => r[3]));
+  const MIN_PIECE = 0.35;                              // kürzere Reststücke an Kanten werden mit dem Nachbarbrett verbunden
+  const boardRun = (p0, p1, za, zb, col, u0, u1) => {
+    const m = Math.max(1, Math.ceil((p1 - p0) / 1.0));
+    for (let q = 0; q < m; q++) {
+      const s0 = p0 + ((p1 - p0) * q) / m, s1 = p0 + ((p1 - p0) * (q + 1)) / m;
+      const pt = (lx, lz) => { const w = k.W(lx, lz); return [w[0], Y(lx, lz), w[1]]; };
+      wood.quadUp(pt(s0, za), pt(s0, zb), pt(s1, zb), pt(s1, za), col[0], col[1], col[2], u0, s0, u1, s1);
+    }
+  };
+  for (let row = Math.floor((zMin - z0g) / BOARD); z0g + row * BOARD < zMax; row++) {
+    const ba = z0g + row * BOARD + BGAP / 2, bb = z0g + (row + 1) * BOARD - BGAP / 2;
+    if (bb <= zMin || ba >= zMax) continue;
+    // Stöße dieser Zeile (versetzt gegenüber den Nachbarzeilen)
+    const joints = [];
+    for (let x = -32 - hash2(row, 911) * 3; x < 42; x += 1.9 + hash2(row, joints.length * 7 + 1) * 2.2) joints.push(x);
+    joints.push(1e3);
+    // Zeile an den Kanten der Teilflächen aufteilen, je Teilstück die Vereinigung der überdeckten x-Bereiche
+    const cuts = [ba, bb, ...zEdges.filter((z) => z > ba && z < bb)].sort((a, b) => a - b);
+    for (let ci = 0; ci < cuts.length - 1; ci++) {
+      const za = cuts[ci], zb = cuts[ci + 1], zm = (za + zb) / 2;
+      if (zb - za < 0.003) continue;
+      const iv = rects.filter((r) => zm > r[2] && zm < r[3]).map((r) => [r[0], r[1]]).sort((a, b) => a[0] - b[0]);
+      const merged = [];
+      for (const [a, b] of iv) { const last = merged[merged.length - 1]; if (last && a <= last[1] + 0.001) last[1] = Math.max(last[1], b); else merged.push([a, b]); }
+      for (const [xa, xb] of merged) {
+        for (let j = 0; j < joints.length - 1; j++) {
+          const ja = joints[j], jb = joints[j + 1];
+          if (jb <= xa + MIN_PIECE || ja >= xb - MIN_PIECE) continue;
+          const p0 = ja <= xa + MIN_PIECE ? xa : ja + BGAP / 2, p1 = jb >= xb - MIN_PIECE ? xb : jb - BGAP / 2;
+          const col = shadeOf(row * 7 + 13, j * 13 + 1), uo = hash2(row, j) * 0.6;
+          boardRun(p0, p1, za, zb, col, uo + (za - ba) / 0.5, uo + (zb - ba) / 0.5);
         }
-        l = le; j++;
       }
     }
-    // dunkle Unterlage (in den Fugen sichtbar)
+  }
+  // dunkle Unterlage (in den Fugen sichtbar)
+  for (const [x0, x1, z0, z1] of rects) {
     const nx = Math.max(1, Math.ceil((x1 - x0) / 1.2)), nz = Math.max(1, Math.ceil((z1 - z0) / 1.2));
     for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
       const P = (u, v) => { const lx = x0 + ((x1 - x0) * u) / nx, lz = z0 + ((z1 - z0) * v) / nz, q = k.W(lx, lz); return [q[0], Y(lx, lz) - 0.03, q[1]]; };
       under.quadUp(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1), 0.09, 0.06, 0.045);
     }
-  });
+  }
 
   // Außenkanten der gesamten Fläche: Randdiele, LED-Band, Lichtschein, Stirnbrett (nicht an Übergängen und Hauswänden)
-  const drive = home.deck.drive != null ? ctx.net.roads[home.deck.drive] : null;
-  const fore = rects[home.deck.forecourt ?? 3];
   const blocked = [[-5.5, 5.5, -6.5, 6.5], [7.7, 16.7, -6.2, 1.8], [-1.56, 1.56, -9.2, -6.4]];
-  const dc = home.deck.driveX ?? 12.2, dhw = drive ? drive.w / 2 : 3.2;
   const insideOther = (px, pz, self) => rects.some((o, i) => i !== self && px > o[0] - 0.001 && px < o[1] + 0.001 && pz > o[2] - 0.001 && pz < o[3] + 0.001)
     || blocked.some((o) => px > o[0] && px < o[1] && pz > o[2] && pz < o[3])
-    || (drive && Math.abs(px - dc) < dhw - 0.05 && pz < fore[2] && pz > fore[2] - 0.8);
+    || (drive && Math.abs(px - dc) < dhw && pz < fore[2] && pz > fore[2] - 0.8);
   rects.forEach((r, ri) => {
     const [x0, x1, z0, z1] = r;
     for (const [ax, az, bx, bz, ox, oz] of [[x0, z0, x1, z0, 0, -1], [x0, z1, x1, z1, 0, 1], [x0, z0, x0, z1, -1, 0], [x1, z0, x1, z1, 1, 0]]) {
@@ -575,65 +595,144 @@ export function buildHomeDeck(ctx, hAt, B, colliders) {
     }
   });
 
-  // Zufahrt: Bretter quer zur Fahrtrichtung, Randdielen mit LED-Band an beiden Seiten, Leuchten und Kübel daneben
+  // Zufahrt: eigener sauberer Linienzug – zuerst gerade vom Vorplatz weg (Bretter wie auf dem Vorplatz, gleiches
+  // Raster), dann entlang der Straße. An jedem Knick stoßen die Teilstücke auf Gehrung (Winkelhalbierende) aneinander:
+  // keine Keile, keine Überlappung. Bretter liegen immer quer zur Fahrtrichtung, Randdielen mit LED-Band an beiden Seiten.
   if (drive) {
-    const net = ctx.net, hw = drive.w / 2, p = {}, q = {};
-    const local = (x, z) => { const dx = x - home.x, dz = z - home.z; return [c * dx - s * dz, s * dx + c * dz]; };
-    let s0 = 0;
-    for (; s0 < drive.len; s0 += 0.05) { net.pointAt(drive, s0, p); if (local(p.x, p.z)[1] <= fore[2] + 0.005) break; }
-    let s1 = s0;
-    while (s1 < drive.len) {
-      net.pointAt(drive, s1, p);
+    const net = ctx.net, hw = dhw;
+    const toLocal = (x, z) => { const dx = x - home.x, dz = z - home.z; return [c * dx - s * dz, s * dx + c * dz]; };
+    const outZ = fore[2] - 5;
+    let D = [k.W(dc, fore[2]), k.W(dc, outZ)];
+    for (const p of drive.pts) if (toLocal(p[0], p[1])[1] < outZ - 3) D.push([p[0], p[1]]);
+    // Ende: dort, wo die Zufahrt auf eine andere Straße trifft
+    const segs0 = [];
+    for (let i = 0; i < D.length - 1; i++) segs0.push(Math.hypot(D[i + 1][0] - D[i][0], D[i + 1][1] - D[i][1]));
+    const total = segs0.reduce((a, b) => a + b, 0);
+    const pointOn = (sd) => {
+      let i = 0;
+      while (i < segs0.length - 1 && sd > segs0[i]) { sd -= segs0[i]; i++; }
+      const l = segs0[i] || 1, dx = (D[i + 1][0] - D[i][0]) / l, dz = (D[i + 1][1] - D[i][1]) / l;
+      return { x: D[i][0] + dx * sd, z: D[i][1] + dz * sd, dx, dz, i, rest: segs0[i] - sd, from: sd };
+    };
+    let sEnd = 0;
+    for (; sEnd < total; sEnd += 0.25) {
+      const p = pointOn(sEnd);
       const other = net.nearest(p.x, p.z, 14, (r) => r.kind !== 'deck' && !r.hidden);
       if (other && other.d < other.road.w / 2 + other.road.sw + 0.1) break;
-      s1 += 0.25;
     }
-    s1 = Math.min(s1, drive.len);
-    const at = (pp, lat, lift) => { const x = pp.x - pp.dz * lat, z = pp.z + pp.dx * lat; return [x, Math.max(hAt(x, z) + 0.05, pp.y + 0.065) + lift, z]; };
-    let i = 0;
-    for (let sp = s0; sp < s1 - 0.02; sp += BOARD, i++) {
-      net.pointAt(drive, sp, p); net.pointAt(drive, Math.min(s1, sp + BOARD - BGAP), q);
-      const inner = hw - 0.27, j = -inner + (0.25 + hash2(i, 17) * 0.5) * 2 * inner;
-      for (const [la, lb, n] of [[-inner, j - BGAP / 2, 0], [j + BGAP / 2, inner, 1]]) {
-        const col = shadeOf(i * 3 + 5000, n);
-        const m = Math.max(1, Math.ceil((lb - la) / 1.6));
-        for (let e = 0; e < m; e++) {
-          const u = la + ((lb - la) * e) / m, v = la + ((lb - la) * (e + 1)) / m;
-          wood.quadUp(at(p, u, 0), at(q, u, 0), at(q, v, 0), at(p, v, 0), col[0], col[1], col[2], 0.1 * n, u, 0.1 * n + 0.32, v);
+    sEnd = Math.min(sEnd, total);
+    { const e = pointOn(sEnd), keep = D.slice(0, e.i + 1); keep.push([e.x, e.z]); D = keep; }
+    // Höhe: über dem Gelände und nie unter dem Fahrweg (gleiche Formel wie die Dielenfläche am Vorplatz)
+    const ycache = new Map();
+    const YD = (x, z) => {
+      const key = Math.round(x * 4) + ',' + Math.round(z * 4);
+      let roadY = ycache.get(key);
+      if (roadY === undefined) { const n = net.nearest(x, z, 8, (r) => r === drive); roadY = n ? n.y + 0.065 : -1e9; ycache.set(key, roadY); }
+      return Math.max(hAt(x, z) + DECK_LIFT, roadY);
+    };
+    // Teilstücke mit Gehrung: Länge l, Richtung d, Normale n (links), Gehrungs-Normalen am Anfang/Ende
+    const segs = [];
+    for (let i = 0; i < D.length - 1; i++) {
+      const l = Math.hypot(D[i + 1][0] - D[i][0], D[i + 1][1] - D[i][1]);
+      if (l < 0.05) continue;
+      segs.push({ a: D[i], l, d: [(D[i + 1][0] - D[i][0]) / l, (D[i + 1][1] - D[i][1]) / l] });
+    }
+    for (let i = 0; i < segs.length; i++) {
+      const g = segs[i], d = g.d, n = [-d[1], d[0]];
+      const miter = (o) => { if (!o) return d; const m = [o.d[0] + d[0], o.d[1] + d[1]], ml = Math.hypot(m[0], m[1]) || 1; return [m[0] / ml, m[1] / ml]; };
+      const m0 = miter(segs[i - 1]), m1 = miter(segs[i + 1]);
+      const dn0 = (n[0] * m0[0] + n[1] * m0[1]) / (d[0] * m0[0] + d[1] * m0[1]), dn1 = (n[0] * m1[0] + n[1] * m1[1]) / (d[0] * m1[0] + d[1] * m1[1]);
+      g.tS = (lat) => -lat * dn0;
+      g.tE = (lat) => g.l - lat * dn1;
+      g.at = (t, lat, lift = 0) => { const x = g.a[0] + d[0] * t + n[0] * lat, z = g.a[1] + d[1] * t + n[1] * lat; return [x, YD(x, z) + lift, z]; };
+      g.n = n;
+    }
+    const inner = hw - 0.27;
+    segs.forEach((g, si) => {
+      // Bretter (je Zeile zwei Stücke mit versetztem Stoß), an den Gehrungen schräg abgeschnitten
+      const tLo = Math.min(g.tS(-hw), g.tS(hw)), tHi = Math.max(g.tE(-hw), g.tE(hw));
+      for (let row = Math.floor(tLo / BOARD); row * BOARD < tHi; row++) {
+        const ta = row * BOARD + BGAP / 2, tb = (row + 1) * BOARD - BGAP / 2;
+        const j = -inner + (0.25 + hash2(row + si * 1000, 17) * 0.5) * 2 * inner;
+        for (const [la, lb, pc] of [[-inner, j - BGAP / 2, 0], [j + BGAP / 2, inner, 1]]) {
+          const col = shadeOf(row * 3 + si * 911 + 5000, pc);
+          const m = Math.max(1, Math.ceil((lb - la) / 0.8));
+          for (let e = 0; e < m; e++) {
+            const u = la + ((lb - la) * e) / m, v = la + ((lb - la) * (e + 1)) / m;
+            // Brettstück [ta,tb]×[u,v] exakt an beiden Gehrungslinien abschneiden (Polygon in t/Quer-Koordinaten)
+            let poly = [[ta, u], [tb, u], [tb, v], [ta, v]];
+            for (const f of [(p) => p[0] - g.tS(p[1]), (p) => g.tE(p[1]) - p[0]]) {
+              const outP = [];
+              for (let pi = 0; pi < poly.length; pi++) {
+                const A = poly[pi], Bq = poly[(pi + 1) % poly.length], fa = f(A), fb = f(Bq);
+                if (fa >= 0) outP.push(A);
+                if ((fa >= 0) !== (fb >= 0)) { const k2 = fa / (fa - fb); outP.push([A[0] + (Bq[0] - A[0]) * k2, A[1] + (Bq[1] - A[1]) * k2]); }
+              }
+              poly = outP;
+              if (poly.length < 3) break;
+            }
+            if (poly.length < 3) continue;
+            if (poly.length === 4 && poly[0][0] === ta && poly[1][0] === tb && poly[2][0] === tb && poly[3][0] === ta) {
+              wood.quadUp(g.at(ta, u), g.at(tb, u), g.at(tb, v), g.at(ta, v), col[0], col[1], col[2], 0.1 * pc, u, 0.1 * pc + 0.32, v);
+              continue;
+            }
+            const uvOf = (p) => [0.1 * pc + ((p[0] - ta) / (tb - ta)) * 0.32, p[1]];
+            for (let pi = 1; pi < poly.length - 1; pi++) {
+              const A = poly[0], Bq = poly[pi], Cq = poly[pi + 1];
+              wood.triUp(g.at(A[0], A[1]), g.at(Bq[0], Bq[1]), g.at(Cq[0], Cq[1]), col[0], col[1], col[2], uvOf(A), uvOf(Bq), uvOf(Cq));
+            }
+          }
         }
       }
-    }
-    for (let sp = s0; sp < s1 - 0.05; sp += 0.9) {
-      const e = Math.min(s1, sp + 0.9);
-      net.pointAt(drive, sp, p); net.pointAt(drive, e, q);
+      // Randdielen, LED-Band, Lichtschein, Stirnbrett und Unterlage – jeweils von Gehrung zu Gehrung
       for (const sg of [-1, 1]) {
-        wood.quadUp(at(p, sg * hw, 0.004), at(p, sg * (hw - 0.2), 0.004), at(q, sg * (hw - 0.2), 0.004), at(q, sg * hw, 0.004), ...BORDER, 0, sp, 0.4, e);
-        B.led.quadUp(at(p, sg * (hw - 0.215), 0.007), at(q, sg * (hw - 0.215), 0.007), at(q, sg * (hw - 0.27), 0.007), at(p, sg * (hw - 0.27), 0.007), ...LED_HOT);
-        wk.glowLine(at(p, sg * (hw + 0.28), 0.012), at(q, sg * (hw + 0.28), 0.012), at(q, sg * (hw - 0.78), 0.012), at(p, sg * (hw - 0.78), 0.012), [0.8, 0.46, 0.17]);
-        const a2 = at(p, sg * hw, 0.004), b3 = at(q, sg * hw, 0.004);
-        quadFacing(wood, a2, b3, [b3[0], b3[1] - 0.2, b3[2]], [a2[0], a2[1] - 0.2, a2[2]], [-p.dz * sg, 0, p.dx * sg], BORDER);
-        // Unterlage
-        under.quadUp(at(p, 0, -0.025), at(q, 0, -0.025), at(q, sg * hw, -0.025), at(p, sg * hw, -0.025), 0.09, 0.06, 0.045);
+        const lats = { o: sg * hw, i: sg * (hw - 0.2), l0: sg * (hw - 0.215), l1: sg * (hw - 0.27), g0: sg * (hw + 0.28), g1: sg * (hw - 0.78) };
+        const span = (lat, u) => g.tS(lat) + (g.tE(lat) - g.tS(lat)) * u;
+        const lenO = g.tE(lats.o) - g.tS(lats.o), m = Math.max(1, Math.ceil(Math.max(lenO, g.l) / 0.9));
+        for (let q = 0; q < m; q++) {
+          const u0 = q / m, u1 = (q + 1) / m;
+          const P = (lat, u, lift) => g.at(span(lat, u), lat, lift);
+          wood.quadUp(P(lats.o, u0, 0.004), P(lats.i, u0, 0.004), P(lats.i, u1, 0.004), P(lats.o, u1, 0.004), ...BORDER, 0, span(lats.o, u0), 0.4, span(lats.o, u1));
+          B.led.quadUp(P(lats.l0, u0, 0.007), P(lats.l0, u1, 0.007), P(lats.l1, u1, 0.007), P(lats.l1, u0, 0.007), ...LED_HOT);
+          wk.glowLine(P(lats.g0, u0, 0.012), P(lats.g0, u1, 0.012), P(lats.g1, u1, 0.012), P(lats.g1, u0, 0.012), [0.8, 0.46, 0.17]);
+          const a2 = P(lats.o, u0, 0.004), b3 = P(lats.o, u1, 0.004);
+          quadFacing(wood, a2, b3, [b3[0], b3[1] - 0.2, b3[2]], [a2[0], a2[1] - 0.2, a2[2]], [g.n[0] * sg, 0, g.n[1] * sg], BORDER);
+          // Unterlage fein unterteilt (sonst ragt sie auf gewölbtem Boden zwischen den Eckpunkten durch die Bretter)
+          for (let e = 0; e < 4; e++) {
+            const la = (lats.o * e) / 4, lb = (lats.o * (e + 1)) / 4;
+            under.quadUp(P(la, u0, -0.04), P(la, u1, -0.04), P(lb, u1, -0.04), P(lb, u0, -0.04), 0.09, 0.06, 0.045);
+          }
+        }
       }
-    }
+    });
+    // Pollerleuchten und Pflanzkübel neben der Zufahrt (nicht an den Knicken, nicht auf anderen Wegen)
+    const segLen = segs.reduce((a, g) => a + g.l, 0);
+    const along = (sd) => {
+      let i = 0;
+      while (i < segs.length - 1 && sd > segs[i].l) { sd -= segs[i].l; i++; }
+      const g = segs[i];
+      return { g, t: sd, nearKnick: (i > 0 && sd < 1.6) || (i < segs.length - 1 && g.l - sd < 1.6) };
+    };
+    const sideSpot = (sd, off) => { const { g, t, nearKnick } = along(sd); if (nearKnick) return null; const x = g.a[0] + g.d[0] * t + g.n[0] * off, z = g.a[1] + g.d[1] * t + g.n[1] * off; return { x, z, ang: Math.atan2(g.d[0], g.d[1]) }; };
     const freeSpot = (x, z) => { const o = net.nearest(x, z, 12, (r) => r !== drive && !r.hidden); return !o || o.d > o.road.w / 2 + o.road.sw + 0.6; };
-    for (let sp = s0 + 3; sp < s1 - 3; sp += 5.5) {
-      net.pointAt(drive, sp, p);
+    const s0 = 2.0;
+    for (let sp = s0 + 3; sp < segLen - 3; sp += 5.5) {
       for (const sg of [-1, 1]) {
-        const x = p.x - p.dz * sg * (hw + 0.38), z = p.z + p.dx * sg * (hw + 0.38), y = hAt(x, z);
-        if (!freeSpot(x, z)) continue;
-        wk.bollard(x, y, z);
-        colliders.push({ k: 'c', x, z, r: 0.13, y0: y - 1, y1: y + 0.8, soft: true });
+        const q = sideSpot(sp, sg * (hw + 0.38));
+        if (!q || !freeSpot(q.x, q.z)) continue;
+        const y = hAt(q.x, q.z);
+        wk.bollard(q.x, y, q.z);
+        colliders.push({ k: 'c', x: q.x, z: q.z, r: 0.13, y0: y - 1, y1: y + 0.8, soft: true });
       }
     }
     let side = 1;
-    for (let sp = s0 + 6.8; sp < s1 - 5; sp += 11, side = -side) {
+    for (let sp = s0 + 6.8; sp < segLen - 5; sp += 11, side = -side) {
       for (const sg of [side, -side]) {
-        net.pointAt(drive, sp + (sg === side ? 0 : 5.5), p);
-        const x = p.x - p.dz * sg * (hw + 1.15), z = p.z + p.dx * sg * (hw + 1.15), y = hAt(x, z), ang = Math.atan2(p.dx, p.dz);
-        if (!freeSpot(x, z)) continue;
-        wk.planter(x, y, z, 0.62, 1.5, 0.52, ang, 0.9, 1.15, Math.round(sp * 3 + sg));
-        colliders.push({ k: 'b', x, z, hx: 0.31, hz: 0.75, c: Math.cos(ang), s: Math.sin(ang), y0: y - 1, y1: y + 0.62 });
+        const q = sideSpot(sp + (sg === side ? 0 : 5.5), sg * (hw + 1.15));
+        if (!q || !freeSpot(q.x, q.z)) continue;
+        const y = hAt(q.x, q.z);
+        wk.planter(q.x, y, q.z, 0.62, 1.5, 0.52, q.ang, 0.9, 1.15, Math.round(sp * 3 + sg));
+        colliders.push({ k: 'b', x: q.x, z: q.z, hx: 0.31, hz: 0.75, c: Math.cos(q.ang), s: Math.sin(q.ang), y0: y - 1, y1: y + 0.62 });
       }
     }
   }

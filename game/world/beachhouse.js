@@ -18,7 +18,8 @@ export const HOUSE = {
   porch: { d: 2.0, w: 3.0, step: 0.7 },                  // Holzpodest vor der Tür
   bed: { x: -3.9, z: -3.2 },
   marker: { x: -1.8, z: -3.2 },                          // „Speichern & Garage“ neben dem Bett
-  spawn: { x: 0.6, z: 1.2 },                             // Aufwachen/Start: Wohnzimmer, Blick aufs Meer
+  spawn: { x: 0.6, z: 1.2 },                             // Wohnzimmer, Blick aufs Meer (Respawn-Bezugspunkt)
+  wake: { x: -3.6, z: -1.9 },                            // Neues Spiel: vor dem Bett stehen (= Endpunkt des Aufstehens)
   safe: { x: -1.95, z: -5.9, w: 0.62, d: 0.52, h: 0.98 },  // Tresor an der Rückwand neben dem Kleiderschrank (Tür zum Raum)
 };
 export const GARAGE_IN = {
@@ -150,7 +151,7 @@ export function generateBeachHouse(ctx) {
   const corner = L(walkX, walkZ);
   net.addLate('deck', [L(GARAGE.cx - 5.4, walkZ), corner], { hf, name: 'Steg', noTraffic: true, w: WALK_W, hidden: true });
   net.addLate('deck', [corner, L(walkX, DECK.z - DECK.w / 2)], { hf, name: 'Steg', noTraffic: true, w: WALK_W, hidden: true });
-  // Rechtecke der Dielenfläche (lokal: x0, x1, z0, z1, Richtung der Bretter – quer zur Laufrichtung); sie stoßen
+  // Rechtecke der Dielenfläche (lokal: x0, x1, z0, z1; der 5. Wert ist veraltet – alle Bretter laufen in x); sie stoßen
   // bündig aneinander und reichen bis an die Hauswände
   const deckRects = [
     [DECK.x0, DECK.x1, MAIN.d / 2, DECK.z + DECK.w / 2, 'x'],                                   // Terrasse bis an die Glasfront
@@ -209,6 +210,7 @@ export function generateBeachHouse(ctx) {
   const entry = L(HOUSE.door.x, -MAIN.d / 2 - 1.2);
   const inside = L(HOUSE.marker.x, HOUSE.marker.z);
   const bed = L(HOUSE.bed.x, HOUSE.bed.z);    // Bett: mit F schlafen (Aufwachzeit wählen)
+  const wake = L(HOUSE.wake.x, HOUSE.wake.z); // Start eines neuen Spiels: vor dem Bett
   const safe = L(HOUSE.safe.x, HOUSE.safe.z + HOUSE.safe.d / 2 + 0.75);   // vor dem Tresor stehen: mit F öffnen
   const fwd = L(0, -1);                       // Richtung "landeinwärts" (lokal −z) als Weltvektor
   const dirX = fwd[0] - x, dirZ = fwd[1] - z;
@@ -219,6 +221,7 @@ export function generateBeachHouse(ctx) {
     entry: { x: entry[0], z: entry[1] },
     inside: { x: inside[0], z: inside[1] },
     bed: { x: bed[0], z: bed[1] },
+    wake: { x: wake[0], z: wake[1] },
     safe: { x: safe[0], z: safe[1] },
     garage: { x: L(GARAGE.cx, GARAGE.cz)[0], z: L(GARAGE.cx, GARAGE.cz)[1] },
     deck: { rects: deckRects, forecourt: 3, drive: drive ? drive.id : null, driveX: GATE.x },
