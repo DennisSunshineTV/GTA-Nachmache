@@ -102,7 +102,7 @@ export class AudioSystem {
   horn(v) {
     if (!this.ok || this.hornOn > this.ctx.currentTime) return;
     this.hornOn = this.ctx.currentTime + 0.12;
-    this.at(v.x, v.y + 1, v.z, (d, t) => { for (const f of v.cls === 'bike' ? [520, 640] : v.type === 'bus' || v.type === 'artbus' || v.type === 'truck' ? [220, 280] : [420, 530]) this.S.osc('square', f, t, 0.16, 0.12, { a: 0.005, d: 0.15, s: 0.9, r: 0.04, cutoff: 2500, dest: d }); }, 30, 200);
+    this.at(v.x, v.y + 1, v.z, (d, t) => { for (const f of v.cls === 'bike' ? [520, 640] : v.type === 'bus' || v.type === 'artbus' || v.type === 'dartbus' || v.type === 'truck' ? [220, 280] : [420, 530]) this.S.osc('square', f, t, 0.16, 0.12, { a: 0.005, d: 0.15, s: 0.9, r: 0.04, cutoff: 2500, dest: d }); }, 30, 200);
   }
 
   // ---------- Motor ----------
@@ -146,7 +146,7 @@ export class AudioSystem {
       case 'tank': f0 = 26 + thr * 12; vol = 0.2 + thr * 0.1; cutoff = 380 + thr * 300; break;
       case 'bike': { const g = Math.min(5, Math.floor(ratio * 6)); const within = ratio * 6 - g; f0 = 70 + (g * 14) + within * 190; vol = 0.09 + thr * 0.12; cutoff = 900 + thr * 2400; break; }
       default: {
-        const bigV = v.type === 'truck' || v.type === 'bus' || v.type === 'artbus' || v.type === 'tractor';
+        const bigV = v.type === 'truck' || v.type === 'bus' || v.type === 'artbus' || v.type === 'dartbus' || v.type === 'tractor';
         const gears = bigV ? 4 : 5;
         const g = Math.min(gears - 1, Math.floor(ratio * gears));
         const within = clamp(ratio * gears - g, 0, 1);

@@ -196,7 +196,11 @@ clearGlass.onBeforeCompile = (sh) => {
   { float fr = pow(1.0 - clamp(abs(dot(normalize(vViewPosition), normal)), 0.0, 1.0), 3.0);
     gl_FragColor.a = clamp(mix(gl_FragColor.a, 0.9, fr), 0.0, 1.0); }`);
 };
+// Dunkel getöntes Busglas: Fensterband wirkt von außen fast schwarz, Insassen sieht man schemenhaft
+const darkGlass = new THREE.MeshStandardMaterial({ color: 0x0b1014, metalness: 0.1, roughness: 0.05, transparent: true, opacity: 0.66, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 1.6 });
+darkGlass.onBeforeCompile = clearGlass.onBeforeCompile;
 export const VMAT = {
+  glassDark: darkGlass,
   body: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.55, roughness: 0.3 }),
   trim: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.2, roughness: 0.6 }),
   // Innenraum (Armaturen, Sitze, Dachhimmel): matt
@@ -514,13 +518,15 @@ function boxTruck(paint) {
 // links und rechts vom Gang, gelbe Haltestangen, Fahrerplatz vorn links. Fahrgäste sitzen sichtbar auf den Plätzen (seats).
 // busBody baut auch die beiden Teile des Gelenkbusses: o.front/o.rear = geschlossene Front/Heck, sonst offenes Ende mit
 // Gummirahmen (dort sitzt der Faltenbalg), o.axles = [[z, gelenkt], …].
+const ARCH = 0.66, ARCH_Y = 1.14;   // Radausschnitt: halbe Länge, Oberkante
 export const BUS_DOORS = [{ z: 4.25, w: 1.2 }, { z: 0.0, w: 1.3 }];
-function bus(paint) { return busBody(paint, { L: 11.5, doors: BUS_DOORS, front: true, rear: true, axles: [[3.7, true], [-3.4, false]] }); }
+function bus(paint) { return busBody(paint, { L: 11.5, doors: BUS_DOORS, front: true, rear: true, axles: [[2.95, true], [-2.6, false]] }); }
 function busBody(paint, o) {
   const body = new MeshBuilder(), glass = new MeshBuilder(), head = new MeshBuilder(), tail = new MeshBuilder(), cabin = new MeshBuilder();
   const L = o.L, W = 2.55, H = 3.2, hl = L / 2, hw = W / 2, T = 0.07, DOORS = o.doors;
   const yF = 0.38, yW0 = 1.2, yW1 = 2.72;                 // Boden, Fensterband unten/oben
   const white = [0.95, 0.95, 0.95], dark = [0.07, 0.07, 0.08], grey = [0.62, 0.64, 0.66], rubber = [0.05, 0.05, 0.055];
+  const gloss = [0.025, 0.027, 0.03], red = [0.72, 0.05, 0.06];   // schwarzes Glasband oben, rote Türrahmen
   const fabric = [0.14, 0.22, 0.48], fabric2 = [0.1, 0.16, 0.36], rail = [0.95, 0.75, 0.1];
   const zF = o.front ? hl - 0.9 : hl - 0.15, zB = -hl + 0.15;   // Fensterband von … bis
   // Boden und Unterbau
@@ -531,13 +537,28 @@ function busBody(paint, o) {
   for (const sx of [-1, 1]) {
     const x = sx * (hw - T / 2);
     // untere Wand in Abschnitten (rechts mit Lücken für die Türen)
-    const cuts = sx < 0 ? DOORS.map((d) => [d.z - d.w / 2, d.z + d.w / 2]).sort((a, b) => a[0] - b[0]) : [];
+    const arches = o.axles.map(([az]) => [az - ARCH, az + ARCH]);
+    const cuts = [...(sx < 0 ? DOORS.map((d) => [d.z - d.w / 2, d.z + d.w / 2]) : []), ...arches].sort((a, b) => a[0] - b[0]);
     let z0 = -hl + 0.1;
     for (const [c0, c1] of [...cuts, [hl - 0.1, hl - 0.1]]) {
-      if (c0 - z0 > 0.05) { body.box(x, 0.3, (z0 + c0) / 2, T, yW0 - 0.3, c0 - z0, 0, ...paint); cabin.box(x - sx * 0.04, yF, (z0 + c0) / 2, 0.02, yW0 - yF, c0 - z0, 0, ...grey); }
+      if (c0 - z0 > 0.05) {
+        body.box(x, 0.3, (z0 + c0) / 2, T, yW0 - 0.3, c0 - z0, 0, ...paint);
+        body.box(x + sx * 0.006, 0.3, (z0 + c0) / 2, T, 0.13, c0 - z0, 0, ...dark);    // schwarze Sockelleiste
+        cabin.box(x - sx * 0.04, yF, (z0 + c0) / 2, 0.02, yW0 - yF, c0 - z0, 0, ...grey);
+      }
       z0 = c1;
     }
-    body.box(x, yW1, 0, T, H - yW1, L - 0.2, 0, ...paint);
+    // Radausschnitte: Wand über dem Rad, schwarze Einfassung, dunkler Radkasten (kein Blick in den Innenraum)
+    for (const [az] of o.axles) {
+      body.box(x, ARCH_Y, az, T, yW0 - ARCH_Y, ARCH * 2, 0, ...paint);
+      body.box(x + sx * 0.008, ARCH_Y - 0.02, az, T, 0.12, ARCH * 2 + 0.12, 0, ...dark);
+      for (const e of [-1, 1]) body.box(x + sx * 0.008, 0.3, az + e * (ARCH + 0.03), T, ARCH_Y - 0.3, 0.07, 0, ...dark);
+      body.box(x - sx * 0.36, 0.26, az, 0.03, ARCH_Y - 0.26, ARCH * 2, 0, ...dark);
+      body.box(x - sx * 0.18, ARCH_Y - 0.02, az, 0.36, 0.03, ARCH * 2, 0, ...dark);
+    }
+    // über den Fenstern ein schwarzes Band bis knapp unters Dach (wirkt mit dem Fensterband wie eine Glasfläche), oben weiße Dachkante
+    body.box(x, yW1, 0, T, H - 0.2 - yW1, L - 0.2, 0, ...gloss);
+    body.box(x, H - 0.2, 0, T, 0.2, L - 0.2, 0, ...paint);
     cabin.box(x - sx * 0.04, yW1, 0, 0.02, H - 0.2 - yW1, L - 0.3, 0, ...grey);
     // Fenstersäulen und Glas
     for (let z = -hl + 0.15; z <= hl - (o.front ? 0.6 : 0.1); z += 1.42) {
@@ -547,14 +568,16 @@ function busBody(paint, o) {
     const gx = sx * (hw + 0.004);
     glass.quadAuto([gx, yW0, zF], [gx, yW0, zB], [gx, yW1, zB], [gx, yW1, zF], 1, 1, 1);
   }
-  // Türen: Glasflügel mit dunklem Rahmen, bis zum Boden
+  // Türen: zwei Glasflügel mit roten Rahmen (außen, Mitte, oben, unten und eine Querstrebe), bis zum Boden
   for (const d of DOORS) {
     const x = -hw + 0.02;
     for (const sz of [-1, 1]) {
       const zc = d.z + sz * d.w / 4;
-      body.box(x, 0.3, zc, 0.05, 0.06, d.w / 2 - 0.04, 0, ...dark);
-      body.box(x, yW1 - 0.05, zc, 0.05, 0.06, d.w / 2 - 0.04, 0, ...dark);
-      body.box(x, 0.3, zc - sz * (d.w / 4 - 0.03), 0.05, yW1 - 0.3, 0.05, 0, ...dark);
+      body.box(x, 0.3, zc, 0.05, 0.09, d.w / 2 - 0.04, 0, ...red);
+      body.box(x, yW1 - 0.08, zc, 0.05, 0.09, d.w / 2 - 0.04, 0, ...red);
+      body.box(x, 1.12, zc, 0.05, 0.06, d.w / 2 - 0.04, 0, ...red);
+      body.box(x, 0.3, zc - sz * (d.w / 4 - 0.035), 0.05, yW1 - 0.3, 0.07, 0, ...red);   // Mittelstoß
+      body.box(x, 0.3, zc + sz * (d.w / 4 - 0.035), 0.05, yW1 - 0.3, 0.07, 0, ...red);   // Außenkante
     }
     glass.quadAuto([x - 0.03, 0.36, d.z - d.w / 2], [x - 0.03, 0.36, d.z + d.w / 2], [x - 0.03, yW1 - 0.05, d.z + d.w / 2], [x - 0.03, yW1 - 0.05, d.z - d.w / 2], 1, 1, 1);
   }
@@ -572,14 +595,23 @@ function busBody(paint, o) {
   };
   if (o.front) {
     // Front: Schürze mit Scheinwerfern, große Frontscheibe, Zielanzeige
+    // Front: weiße Schürze mit schwarzer Unterlippe, große Frontscheibe mit schwarzer Einfassung, oben eine dunkle
+    // Zielanzeige ohne Schrift; schmale Scheinwerfer in schwarzer Einfassung an den Ecken
     body.box(0, 0.3, hl - 0.05, W - 0.04, 0.75, 0.1, 0, ...paint);
+    body.box(0, 0.3, hl - 0.03, W - 0.02, 0.14, 0.1, 0, ...dark);
+    body.box(0, 0.98, hl - 0.03, W - 0.02, 0.09, 0.1, 0, ...gloss);
     glass.quadAuto([-hw + 0.08, 1.05, hl + 0.004], [hw - 0.08, 1.05, hl + 0.004], [hw - 0.08, H - 0.42, hl + 0.004], [-hw + 0.08, H - 0.42, hl + 0.004], 1, 1, 1);
-    body.box(0, H - 0.42, hl - 0.05, W - 0.04, 0.42, 0.1, 0, ...dark);
-    head.box(0, H - 0.36, hl + 0.01, W * 0.7, 0.24, 0.02, 0, 1, 0.62, 0.08, { shade: false });
+    body.box(0, H - 0.42, hl - 0.05, W - 0.04, 0.42, 0.1, 0, ...gloss);
+    body.box(0, H - 0.2, hl - 0.04, W, 0.2, 0.1, 0, ...paint);
     for (const sx of [-1, 1]) {
-      head.box(sx * 0.92, 0.55, hl + 0.02, 0.42, 0.16, 0.04, 0, 1, 0.95, 0.85, { shade: false });
-      body.box(sx * 0.92, 0.5, hl + 0.005, 0.5, 0.26, 0.04, 0, ...dark);
-      body.box(sx * (hw + 0.12), 2.3, hl - 0.25, 0.08, 0.35, 0.12, 0, ...dark);     // Spiegel
+      body.box(sx * (hw - 0.06), 1.05, hl - 0.03, 0.12, H - 1.47, 0.1, 0, ...gloss);   // A-Säule
+      body.box(sx * 0.84, 0.5, hl + 0.005, 0.66, 0.2, 0.04, 0, ...gloss);              // Scheinwerfer-Einfassung
+      head.box(sx * 0.86, 0.55, hl + 0.025, 0.5, 0.08, 0.03, 0, 1, 0.97, 0.9, { shade: false });
+      head.box(sx * 0.98, 0.65, hl + 0.025, 0.28, 0.035, 0.03, 0, 1, 1, 1, { shade: false });   // Tagfahrlicht
+      // Spiegel an geschwungenem Arm vor der Frontscheibe (wie Hörner)
+      body.box(sx * (hw - 0.02), H - 0.3, hl + 0.12, 0.06, 0.06, 0.32, 0, ...gloss);
+      body.box(sx * (hw - 0.02), 2.15, hl + 0.3, 0.06, H - 0.3 - 2.15, 0.06, 0, ...gloss);
+      body.box(sx * (hw - 0.1), 1.85, hl + 0.32, 0.16, 0.42, 0.08, 0, ...gloss);
     }
     // Fahrerplatz vorn links: Armaturen, Lenkrad, Trennwand
     cabin.box(0.6, yF, hl - 0.45, 1.2, 0.75, 0.5, 0, ...dark);
@@ -591,6 +623,7 @@ function busBody(paint, o) {
   if (o.rear) {
     // Heck: lackiert, Heckscheibe, Motorgitter, Rückleuchten
     body.box(0, 0.3, -hl + 0.05, W - 0.04, 1.15, 0.1, 0, ...paint);
+    body.box(0, 0.3, -hl + 0.03, W - 0.02, 0.14, 0.1, 0, ...dark);
     glass.quadAuto([hw - 0.12, 1.5, -hl - 0.004], [-hw + 0.12, 1.5, -hl - 0.004], [-hw + 0.12, 2.65, -hl - 0.004], [hw - 0.12, 2.65, -hl - 0.004], 1, 1, 1);
     body.box(0, 1.45, -hl + 0.05, W - 0.04, 0.05, 0.1, 0, ...paint);
     body.box(0, 2.65, -hl + 0.05, W - 0.04, H - 2.65, 0.1, 0, ...paint);
@@ -601,19 +634,19 @@ function busBody(paint, o) {
   const seats = o.front ? [{ x: 0.72, y: yF + 0.53, z: hl - 1.25 }] : [];   // 0 = Fahrer
   const zS0 = o.front ? hl - 2.7 : hl - 1.75, zS1 = o.rear ? -hl + 0.6 : -hl + 1.75;
   for (let z = zS0; z > zS1; z -= 0.86) {
-    for (const [sx, side] of [[0.82, 1], [-0.82, -1]]) {
+    for (const [sx, side] of [[0.78, 1], [-0.78, -1]]) {
       if (side < 0 && DOORS.some((d) => Math.abs(z - d.z) < d.w / 2 + 0.5)) continue;
-      cabin.box(sx, yF, z, 0.92, 0.4, 0.42, 0, ...dark);                  // Sockel
-      cabin.box(sx, yF + 0.4, z, 0.92, 0.08, 0.44, 0, ...fabric);          // Sitzfläche
-      cabin.box(sx, yF + 0.45, z - 0.24, 0.92, 0.6, 0.07, 0, ...fabric2);  // Lehne
-      for (const ox of [-0.23, 0.23]) seats.push({ x: sx + ox, y: yF + 0.5, z: z + 0.04 });
+      cabin.box(sx, yF, z, 0.8, 0.4, 0.42, 0, ...dark);                   // Sockel
+      cabin.box(sx, yF + 0.4, z, 0.8, 0.08, 0.44, 0, ...fabric);           // Sitzfläche
+      cabin.box(sx, yF + 0.45, z - 0.24, 0.8, 0.6, 0.07, 0, ...fabric2);   // Lehne
+      for (const ox of [-0.2, 0.2]) seats.push({ x: sx + ox, y: yF + 0.5, z: z + 0.04 });
     }
   }
   for (let z = hl - (o.front ? 2.2 : 1.2); z > -hl + 0.8; z -= 2.1) for (const sx of [-0.33, 0.33]) cabin.cylinder(sx, yF, z, 0.022, 0.022, H - 0.3 - yF, 8, ...rail);
   const wheels = [];
   for (const [z, st] of o.axles) for (const x of [-1.05, 1.05]) wheels.push({ x, y: 0.5, z, r: 0.52, w: 0.32, steer: st, left: x < 0 });
   const seat = o.front ? { x: -0.72, y: yF + 0.53, z: hl - 1.25 } : { x: -0.82, y: yF + 0.5, z: 0 };
-  return { parts: { body, glass, head, tail, cabin }, wheels, hw, hl: hl + (o.hlExtra || 0), h: H + 0.4, seat, seats, doors: DOORS, extras: {}, wheelR: 0.52, rims: 'steel', clear: true, ...o.joint };
+  return { parts: { body, glass, head, tail, cabin }, wheels, hw, hl: hl + (o.hlExtra || 0), h: H + 0.4, seat, seats, doors: DOORS, extras: {}, wheelR: 0.52, rims: 'steel', clear: true, darkGlass: true, ...o.joint };
 }
 
 // Gelenkbus (18 m): Vorderwagen und Hinterwagen sind zwei Fahrzeuge. Der Hinterwagen hängt am Gelenk (hinge, lokal z am
@@ -622,17 +655,24 @@ function busBody(paint, o) {
 export const ARTBUS = { LF: 10.8, LR: 6.8, gap: 0.38, maxAngle: 0.85 };
 function artbusFront(paint) {
   const hl = ARTBUS.LF / 2;
-  return busBody(paint, { L: ARTBUS.LF, doors: [{ z: 3.9, w: 1.2 }, { z: -0.9, w: 1.3 }], front: true, rear: false, axles: [[3.55, true], [-3.35, false]], acZ: 0.6, hlExtra: 0.16, joint: { hinge: -(hl + ARTBUS.gap) } });
+  return busBody(paint, { L: ARTBUS.LF, doors: [{ z: 3.9, w: 1.2 }, { z: -0.9, w: 1.3 }], front: true, rear: false, axles: [[2.65, true], [-3.35, false]], acZ: 0.6, hlExtra: 0.16, joint: { hinge: -(hl + ARTBUS.gap) } });
+}
+// Doppelgelenkbus (≈25 m): Vorderwagen wie beim Gelenkbus, dann ein Mittelwagen (vorn und hinten offen, eine Achse),
+// dann der Hinterwagen des Gelenkbusses
+const DART_MID = 6.6;
+function dartbusMid(paint) {
+  const hl = DART_MID / 2;
+  return busBody(paint, { L: DART_MID, doors: [{ z: 1.45, w: 1.3 }], front: false, rear: false, axles: [[-0.75, false]], acZ: -0.9, hlExtra: 0.2, joint: { hitch: hl + ARTBUS.gap, axle: -0.75, hinge: -(hl + ARTBUS.gap) } });
 }
 function artbusRear(paint) {
   const hl = ARTBUS.LR / 2;
-  return busBody(paint, { L: ARTBUS.LR, doors: [{ z: 1.05, w: 1.3 }], front: false, rear: true, axles: [[-1.55, false]], acZ: -1.4, hlExtra: 0.2, joint: { hitch: hl + ARTBUS.gap, axle: -1.55 } });
+  return busBody(paint, { L: ARTBUS.LR, doors: [{ z: 1.05, w: 1.3 }], front: false, rear: true, axles: [[-0.75, false]], acZ: -1.4, hlExtra: 0.2, joint: { hitch: hl + ARTBUS.gap, axle: -0.75 } });
 }
 
 // Faltenbalg zwischen Vorder- und Hinterwagen: Ringe mit abwechselnd eingezogenen Falten. Liegt im lokalen System des
 // Vorderwagens; update(phi) biegt ihn um den Knickwinkel phi (Kurs Hinterwagen − Kurs Vorderwagen) ums Gelenk.
 const bellowsMat = new THREE.MeshStandardMaterial({ color: 0x18191b, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
-export function makeBellows(hingeZ) {
+export function makeBellows(hingeZ, hitchZ) {
   const g = ARTBUS.gap, N = 15;
   const hw = 1.2, y0 = 0.34, y1 = 3.08, rc = 0.3;     // Querschnitt: Rechteck mit runden oberen Ecken
   const prof = [[hw, y0]];
@@ -650,27 +690,42 @@ export function makeBellows(hingeZ) {
   geo.setIndex(idx);
   const mesh = new THREE.Mesh(geo, bellowsMat);
   mesh.castShadow = true; mesh.receiveShadow = true;
-  let last = null;
-  const update = (phi) => {
-    if (last !== null && Math.abs(phi - last) < 0.002) return;
-    last = phi;
-    // Mittellinie: quadratische Bézierkurve vom Vorderwagen-Ende über das Gelenk zum Hinterwagen-Anfang
-    const p0z = hingeZ + g, p1x = -g * Math.sin(phi), p1z = hingeZ - g * Math.cos(phi);
-    for (let r = 0; r < N; r++) {
-      const t = r / (N - 1), u = 1 - t;
-      const cx = t * t * p1x, cz = u * u * p0z + 2 * u * t * hingeZ + t * t * p1z;
-      const a = phi * t, ca = Math.cos(a), sa = Math.sin(a);
-      const s = r % 2 ? 0.95 : 1;                       // Falten: jeder zweite Ring eingezogen
-      for (let k = 0; k < P; k++) {
-        const px = prof[k][0] * s, py = yc + (prof[k][1] - yc) * s, o = (r * P + k) * 3;
-        pos[o] = cx + px * ca; pos[o + 1] = py; pos[o + 2] = cz - px * sa;
+  const zF = hingeZ + g, zR = hitchZ - g;              // Ende des Vorderwagens (lokal) / Anfang des Hinterwagens (dessen lokal)
+  const v = new THREE.Vector3(), w = new THREE.Vector3();
+  const last = new Float32Array(16).fill(NaN);
+  // M: Matrix vom lokalen System des Hinterwagens in das des Vorderwagens. Jeder Querschnittspunkt läuft auf einer
+  // quadratischen Bézierkurve vom Vorderwagen-Ende zum Hinterwagen-Anfang (Kontrollpunkt: beide Seiten bis zum Gelenk
+  // verlängert, gemittelt). So schließt der Balg immer genau an beide Wagenteile an – auch bei Nicken und Kippen.
+  const update = (M) => {
+    const e = M.elements;
+    let same = true;
+    for (let i = 0; i < 16; i++) if (!(Math.abs(e[i] - last[i]) <= 1e-4)) { same = false; break; }   // NaN (Start) zählt als geändert
+    if (same) return;
+    last.set(e);
+    const curve = (px, py, out) => {
+      v.set(px, py, zR).applyMatrix4(M);                 // Hinterwagen-Anfang
+      w.set(px, py, zR + g).applyMatrix4(M);             // bis zum Gelenk verlängert
+      const cx = (w.x + px) / 2, cy = (w.y + py) / 2, cz = (w.z + hingeZ) / 2;
+      for (let r = 0; r < N; r++) {
+        const t = r / (N - 1), u = 1 - t, a = u * u, b = 2 * u * t, c = t * t;
+        out[r * 3] = a * px + b * cx + c * v.x; out[r * 3 + 1] = a * py + b * cy + c * v.y; out[r * 3 + 2] = a * zF + b * cz + c * v.z;
+      }
+    };
+    const mid = new Float32Array(N * 3), pt = new Float32Array(N * 3);
+    curve(0, yc, mid);
+    for (let k = 0; k < P; k++) {
+      curve(prof[k][0], prof[k][1], pt);
+      for (let r = 0; r < N; r++) {
+        const s = r % 2 && r < N - 1 ? 0.95 : 1, o = (r * P + k) * 3;   // Falten: jeder zweite Ring eingezogen
+        for (let q = 0; q < 3; q++) pos[o + q] = mid[r * 3 + q] + (pt[r * 3 + q] - mid[r * 3 + q]) * s;
       }
     }
     geo.attributes.position.needsUpdate = true;
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
   };
-  update(0);
+  const M0 = new THREE.Matrix4().makeTranslation(0, 0, hingeZ - hitchZ);
+  update(M0);
   return { mesh, update };
 }
 
@@ -933,6 +988,7 @@ function helicopter(paint) {
 }
 
 // ---------- Katalog ----------
+const BUS_WHITE = [0.93, 0.93, 0.92];   // Linienbusse: weiß (Vorlage des Nutzers, ohne Schriftzüge)
 export const VEHICLE_TYPES = {
   sports: { name: 'Veloce GT', cls: 'car', build: (c) => buildCar('sports', c), maxSpeed: 64, accel: 24, brake: 36, steer: 0.62, grip: 9.5, mass: 1350, hp: 1000, price: 185000, paint: [0, 1, 5, 6, 2, 3, 8] },
   coupe: { name: 'Fuego Coupé', cls: 'car', build: (c) => buildCar('coupe', c), maxSpeed: 56, accel: 21, brake: 32, steer: 0.58, grip: 8.5, mass: 1500, hp: 1000, price: 95000, paint: [0, 1, 3, 9, 6, 7, 5] },
@@ -947,10 +1003,12 @@ export const VEHICLE_TYPES = {
   van: { name: 'Furgón', cls: 'car', build: (c) => buildCar('van', c), maxSpeed: 36, accel: 10, brake: 22, steer: 0.5, grip: 7.5, mass: 2800, hp: 1100, price: 30000, paint: [2, 4, 1, 5, 0] },
   pickup: { name: 'Camioneta', cls: 'car', build: (c) => pickup(c), maxSpeed: 42, accel: 14, brake: 26, steer: 0.5, grip: 8, mass: 2300, hp: 1300, price: 45000, offroad: true, paint: [0, 2, 3, 10, 7, 11] },
   truck: { name: 'Camión', cls: 'car', build: (c) => boxTruck(c), maxSpeed: 30, accel: 7, brake: 18, steer: 0.36, grip: 6.5, mass: 9000, hp: 1800, price: 0, paint: [0, 1, 2, 5, 7] },
-  bus: { name: 'Autobús EMT', cls: 'car', build: () => bus([0.08, 0.35, 0.7]), maxSpeed: 28, accel: 5.5, brake: 16, steer: 0.34, grip: 6, mass: 12000, hp: 2200, price: 0, fixedPaint: true },
+  bus: { name: 'Autobús EMT', cls: 'car', build: () => bus(BUS_WHITE), maxSpeed: 28, accel: 5.5, brake: 16, steer: 0.34, grip: 6, mass: 12000, hp: 2200, price: 0, fixedPaint: true },
   // Gelenkbus: Vorderwagen (fährt) zieht den Hinterwagen artbus_r (eigenes Fahrzeug ohne Antrieb, nicht einzeln erhältlich)
-  artbus: { name: 'Autobús Articulado', cls: 'car', build: () => artbusFront([0.08, 0.35, 0.7]), maxSpeed: 26, accel: 5, brake: 15, steer: 0.36, grip: 6, mass: 17000, hp: 3000, price: 0, fixedPaint: true, trailer: 'artbus_r' },
-  artbus_r: { name: 'Autobús Articulado', cls: 'car', build: () => artbusRear([0.08, 0.35, 0.7]), maxSpeed: 26, accel: 5, brake: 15, steer: 0, grip: 6, mass: 6000, hp: 3000, price: 0, fixedPaint: true, hidden: true },
+  artbus: { name: 'Autobús Articulado', cls: 'car', build: () => artbusFront(BUS_WHITE), maxSpeed: 26, accel: 5, brake: 15, steer: 0.36, grip: 6, mass: 17000, hp: 3000, price: 0, fixedPaint: true, trailer: 'artbus_r' },
+  dartbus: { name: 'Autobús Biarticulado', cls: 'car', build: () => artbusFront(BUS_WHITE), maxSpeed: 25, accel: 4.8, brake: 15, steer: 0.36, grip: 6, mass: 22000, hp: 3600, price: 0, fixedPaint: true, trailer: 'dartbus_m' },
+  dartbus_m: { name: 'Autobús Biarticulado', cls: 'car', build: () => dartbusMid(BUS_WHITE), maxSpeed: 25, accel: 4.8, brake: 15, steer: 0, grip: 6, mass: 6000, hp: 3600, price: 0, fixedPaint: true, hidden: true, trailer: 'artbus_r' },
+  artbus_r: { name: 'Autobús Articulado', cls: 'car', build: () => artbusRear(BUS_WHITE), maxSpeed: 26, accel: 5, brake: 15, steer: 0, grip: 6, mass: 6000, hp: 3000, price: 0, fixedPaint: true, hidden: true },
   moto: { name: 'Corsa 600', cls: 'bike', build: (c) => motorbike(c), maxSpeed: 58, accel: 26, brake: 32, steer: 0.7, grip: 9, mass: 220, hp: 400, price: 22000, paint: [0, 1, 5, 6, 3, 2] },
   tractor: { name: 'Tractor Agrícola', cls: 'car', build: (c) => tractor(c), maxSpeed: 12, accel: 4, brake: 12, steer: 0.6, grip: 9, mass: 5000, hp: 1500, price: 0, offroad: true, paint: [7, 0, 1] },
   forklift: { name: 'Carretilla', cls: 'car', build: (c) => forklift(c), maxSpeed: 8, accel: 4, brake: 14, steer: 0.9, grip: 10, mass: 3000, hp: 800, price: 0, rearSteer: true, paint: [5, 6, 0] },
@@ -987,7 +1045,7 @@ export function createVehicleObject(typeKey, paintIdx = 0, rng = Math.random) {
   const mk = (geo, mat, cast = true) => { const o = new THREE.Mesh(geo, mat); o.castShadow = cast; o.receiveShadow = true; return o; };
   const bodyMesh = mk(entry.body, VMAT.body);
   // Klare Scheiben (durchsichtig, Insassen sichtbar) bei Autos mit Innenraum und offenen Kabinen; sonst spiegelnd getönt
-  const glassMesh = mk(entry.glass, m.clear ? VMAT.glass : VMAT.glassTint, false);
+  const glassMesh = mk(entry.glass, m.darkGlass ? VMAT.glassDark : m.clear ? VMAT.glass : VMAT.glassTint, false);
   glassMesh.renderOrder = 2;
   const headMat = VMAT.head.clone();
   const headMesh = mk(entry.head, headMat, false);

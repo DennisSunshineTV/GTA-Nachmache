@@ -24,7 +24,11 @@ export class Physics {
     const H = this.pools, c = H.cell;
     const arr = H.map.get(H._key(Math.floor(x / c), Math.floor(z / c)));
     if (!arr) return null;
-    for (let i = 0; i < arr.length; i++) { const p = arr[i].pool; if (insidePool(p, x, z)) return p; }
+    for (let i = 0; i < arr.length; i++) {
+      const p = arr[i].pool;
+      // unter Straße/Gehweg gibt es keinen Pool (man fiele sonst durch den Belag ins Wasser)
+      if (insidePool(p, x, z)) return this.cm.ctx.net?.surfaceAt?.(x, z) > -Infinity ? null : p;
+    }
     return null;
   }
   poolLevel(p) { return poolSurface(p, this._hAt); }
@@ -57,9 +61,12 @@ export class Physics {
 
   // Begehbare Bodenhöhe (Gelände oder Pier; im Schwimmbecken der Beckenboden)
   groundHeight(x, z) {
-    const t = this.cm.heightAt(x, z);
+    // Gelände oder – auf Straßen – die Belagoberfläche (das Gelände darunter kann tiefer liegen; sonst versinken Fahrzeuge)
+    const s = this.cm.ctx.net?.surfaceAt ? this.cm.ctx.net.surfaceAt(x, z) : -Infinity;
+    const t = Math.max(this.cm.heightAt(x, z), s);
     const p = this.platformHeight(x, z);
     if (p > t) return p;
+    if (s > -Infinity) return t;               // auf Straße/Gehweg nie in einen Pool darunter fallen
     const pool = this.poolAt(x, z);
     return pool ? Math.min(t, poolFloor(pool, x, z, this._hAt)) : t;
   }

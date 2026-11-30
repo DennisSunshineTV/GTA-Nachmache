@@ -71,6 +71,7 @@ export async function buildWorldData(progress = () => {}) {
   progress(0.82, 'Gebäude platzieren …'); await tick();
   const hf = ctx.hf;
   ctx.buildingHash = new SpatialHash(128);
+  let raised = 0;
   for (const b of ctx.buildings) {
     const c = Math.cos(b.rot), s = Math.sin(b.rot);
     let lo = Infinity, hi = -Infinity;
@@ -79,8 +80,15 @@ export async function buildWorldData(progress = () => {}) {
       lo = Math.min(lo, y); hi = Math.max(hi, y);
     }
     b.y0 = lo;          // Wandunterkante: tiefster Punkt
-    b.base = Math.max(lo, hi - 4); // Bodenplatte: nicht tiefer als 4 m unter dem höchsten Punkt
+    b.base = Math.max(lo, hi - 1); // Bodenplatte: höchstens 1 m unter dem höchsten Geländepunkt (sonst versinkt das Haus im Hang; zur tieferen Seite zeigt sich ein Sockel)
     b.base = Math.max(b.base, lo);
+    // Haus an einer Straße: Fußboden mindestens auf Gehweghöhe – liegt die Straße höher als das Grundstück (angeglichene
+    // Steigungen), stünde das Haus sonst in einer Mulde unter dem Straßenniveau. Höchstens 4 m über dem Gelände anheben.
+    const q = ctx.net.nearest(b.x, b.z, Math.hypot(b.w, b.d) / 2 + 9, (r) => !r.hidden && r.kind !== 'track' && r.kind !== 'runway' && r.kind !== 'taxiway');
+    if (q && q.d - q.road.w / 2 - Math.max(0, q.road.sw) < Math.max(b.w, b.d) / 2 + 5) {
+      const ry = q.y + (q.road.sw > 0 ? 0.1 : 0.06);
+      if (ry > b.base) { const old = b.base; b.base = Math.min(ry + 0.05, Math.max(b.base, hi) + 4); raised++; (ctx.raiseStats = ctx.raiseStats || []).push(b.base - old); }
+    }
     if (b.fixBase !== undefined) b.base = b.fixBase;   // Grundstück mit einheitlicher Bodenhöhe (Strandhaus)
     b.ground = (lo + hi) / 2;
     b.fnd = Math.max(0, hi - lo) + 0.6; // Fundamenttiefe, um Lücken zu schließen
@@ -101,7 +109,7 @@ export async function buildWorldData(progress = () => {}) {
     const d = doorOf(ctx, b);
     p.bx = p.x; p.bz = p.z; p.x = d.x; p.z = d.z; p.door = true; doors++;
   }
-  log(`Gebäudehöhen, ${doors} Eingänge`);
+  log(`Gebäudehöhen (${raised} auf Straßenniveau angehoben), ${doors} Eingänge`);
   log(`Bushaltestellen: ${placeBusStops(ctx)}`);
   progress(0.9, 'Welt fertig'); await tick();
   ctx.generatedMs = performance.now() - t0;

@@ -362,7 +362,7 @@ export class Character {
     let grp = v.group, list = v.dims.seats, k = this.seat || 0;
     const s = v.dims.seat, i = this.seat || 0;
     // Gelenkbus: Plätze hinter denen des Vorderwagens liegen im Hinterwagen
-    if (list && k >= list.length && v.trailer?.dims.seats) { k -= list.length; grp = v.trailer.group; list = v.trailer.dims.seats; }
+    for (let sec = v; list && k >= list.length && sec.trailer?.dims.seats;) { k -= list.length; sec = sec.trailer; grp = sec.group; list = sec.dims.seats; }
     this._seatH = grp.rotation.y;
     grp.updateMatrix();
     const side = i === 0 ? 1 : -1;

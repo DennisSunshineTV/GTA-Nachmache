@@ -101,8 +101,8 @@ export function clearRoads(ctx) {
   ctx.buildings.forEach((b, i) => { b.id = i; });
   for (const [p, b] of refs) { p.bid = b.id; p.x = b.x; p.z = b.z; }
 
-  // --- Pools samt Liegen drumherum ---
-  const dry = ctx.pools.filter((o) => roadPoints(net, o, (r) => r.w / 2 + 0.3).some((p) => depth(p, { x0: -o.w / 2, x1: o.w / 2, z0: -o.d / 2, z1: o.d / 2 }) > 0));
+  // --- Pools samt Liegen drumherum --- (auch unter Gehwegen: wer dort läuft, fiele sonst in einen unsichtbaren Pool)
+  const dry = ctx.pools.filter((o) => roadPoints(net, o, (r) => r.w / 2 + Math.max(0, r.sw) + 0.5).some((p) => depth(p, { x0: -o.w / 2, x1: o.w / 2, z0: -o.d / 2, z1: o.d / 2 }) > 0));
   ctx.pools = ctx.pools.filter((o) => !dry.includes(o));
   stats.pools = dry.length;
 

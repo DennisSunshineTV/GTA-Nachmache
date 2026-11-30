@@ -94,6 +94,50 @@ function ribbon(mb, r, i, off0, off1, strip, y, trimA, trimB, vScale = 1, flip =
   mb.quad(a0, a1, b1, b0, 0, 1, 0, u0, v0, u1, v1, p[0], p[1], p[2]);
 }
 
+// Freie Stücke [sa, sb] (Strecke auf r) des Gehwegstreifens off0..off1 im Abschnitt i: Stellen, an denen der Streifen
+// (innen, Mitte, außen) auf der Fahrbahn einer anderen Straße läge, fallen weg. Fremde Straßen werden vorab gesucht;
+// gibt es keine in der Nähe, bleibt der ganze Abschnitt (schnell).
+const _cand = [];
+function onCarriage(cands, x, z) {
+  for (const { o, k } of cands) {
+    const A = o.pts[k], B = o.pts[k + 1], ex = B[0] - A[0], ez = B[1] - A[1], l2 = ex * ex + ez * ez || 1;
+    const t = Math.max(0, Math.min(1, ((x - A[0]) * ex + (z - A[1]) * ez) / l2));   // auch an Knicken (Außenseite)
+    if (Math.hypot(x - A[0] - ex * t, z - A[1] - ez * t) < o.w / 2 - 0.05) return true;
+  }
+  return false;
+}
+export function freeWalk(net, r, i, trimA, trimB, off0, off1) {
+  const p0 = r.pts[i], p1 = r.pts[i + 1], dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz) || 1;
+  const sa = Math.max(r.cum[i], trimA), sb = Math.min(r.cum[i] + l, r.len - trimB);
+  if (sb <= sa) return [];
+  const nx = -dz / l, nz = dx / l, reach = Math.max(Math.abs(off0), Math.abs(off1));
+  _cand.length = 0;
+  const mx = (p0[0] + p1[0]) / 2, mz = (p0[1] + p1[1]) / 2, R = l / 2 + reach + 1;
+  net.segHash.query(mx - R - 20, mz - R - 20, mx + R + 20, mz + R + 20, (g) => {
+    const o = g.r;
+    if (o === r || o.hidden || o.kind === 'runway' || o.kind === 'taxiway') return;
+    const A = o.pts[g.i], B = o.pts[g.i + 1];
+    // grober Abstand Mittelpunkt–Abschnitt
+    const ex = B[0] - A[0], ez = B[1] - A[1], l2 = ex * ex + ez * ez || 1;
+    const t = Math.max(0, Math.min(1, ((mx - A[0]) * ex + (mz - A[1]) * ez) / l2));
+    if (Math.hypot(mx - A[0] - ex * t, mz - A[1] - ez * t) < R + o.w / 2) _cand.push({ o, k: g.i });
+  });
+  if (!_cand.length) return [[sa, sb]];
+  const offs = [off0 + (off1 - off0) * 0.1, (off0 + off1) / 2, off0 + (off1 - off0) * 0.9];
+  const bad = (s) => { const f = (s - r.cum[i]) / l, x = p0[0] + dx * f, z = p0[1] + dz * f; return offs.some((o) => onCarriage(_cand, x + nx * o, z + nz * o)); };
+  const out = [], step = 0.4;
+  let start = null, prev = sa;
+  for (let s = sa; ; s = Math.min(sb, s + step)) {
+    const b = bad(s);
+    if (!b && start === null) start = s === sa ? sa : (s + prev) / 2;
+    if (b && start !== null) { const e = (s + prev) / 2; if (e - start > 0.3) out.push([start, e]); start = null; }
+    prev = s;
+    if (s >= sb) break;
+  }
+  if (start !== null && sb - start > 0.3) out.push([start, sb]);
+  return out;
+}
+
 // Baut alle Straßenelemente für eine Liste von Segmenten { r, i }
 export function buildRoads(ctx, segs, mb) {
   const net = ctx.net;
@@ -110,21 +154,12 @@ export function buildRoads(ctx, segs, mb) {
       const k = slabK(r);
       // Gehweg-Abschnitte, die auf der Fahrbahn einer anderen Straße lägen (Reststück zwischen zwei nahen Kreuzungen,
       // spitze Einmündung), werden nicht gezeichnet – kein Pflaster mitten auf der Straße
-      const onOther = (off) => {
-        const p0 = r.pts[i], p1 = r.pts[i + 1], dx = p1[0] - p0[0], dz = p1[1] - p0[1], l = Math.hypot(dx, dz) || 1;
-        // nur im sichtbaren Teil des Abschnitts prüfen (davor/dahinter liegt die Kreuzungsfläche)
-        const sa = Math.max(r.cum[i], trimA), sb = Math.min(r.cum[i] + l, r.len - trimB);
-        if (sb <= sa) return false;
-        for (const k2 of [0.15, 0.5, 0.85]) {
-          const f = (sa + (sb - sa) * k2 - r.cum[i]) / l;
-          const x = p0[0] + dx * f - (dz / l) * off, z = p0[1] + dz * f + (dx / l) * off;
-          const q = net.nearest(x, z, 20, (o) => o !== r && !o.hidden && o.kind !== 'runway' && o.kind !== 'taxiway');
-          if (q && q.d < q.road.w / 2 - 0.3) return true;
-        }
-        return false;
-      };
-      if (!onOther(hw + r.sw / 2)) ribbon(mb, r, i, hw, hw + r.sw, 'sidewalk', Y_WALK, trimA, trimB, k);
-      if (!onOther(-hw - r.sw / 2)) ribbon(mb, r, i, -hw - r.sw, -hw, 'sidewalk', Y_WALK, trimA, trimB, k, true);
+      // Gehweg nur dort, wo er nicht auf der Fahrbahn einer anderen Straße läge (Einmündung ohne Knoten, sehr nahe
+      // Kreuzung, spitzer Winkel): freie Stücke werden einzeln gezeichnet, an fremden Fahrbahnen hört der Gehweg auf
+      for (const side of [1, -1]) {
+        const off0 = side > 0 ? hw : -hw - r.sw, off1 = side > 0 ? hw + r.sw : -hw;
+        for (const [sa, sb] of freeWalk(net, r, i, trimA, trimB, off0, off1)) ribbon(mb, r, i, off0, off1, 'sidewalk', Y_WALK, sa, r.len - sb, k, side < 0);
+      }
     } else if (SHOULDER_KINDS.has(r.kind) && !r.urban) {
       ribbon(mb, r, i, hw, hw + SHOULDER_W, 'shoulder', Y_SHOULDER, trimA, trimB, 1);
       ribbon(mb, r, i, -hw - SHOULDER_W, -hw, 'shoulder', Y_SHOULDER, trimA, trimB, 1, true);
@@ -296,7 +331,8 @@ export function buildNodes(ctx, nodes, mb) {
         const m = w.chain[Math.floor(w.chain.length / 2)];
         const cx = (w.co[0] + w.sA[0] + w.sB[0] + m[0]) / 4, cz = (w.co[2] + w.sA[2] + w.sB[2] + m[2]) / 4;
         const other = (x, z) => { const q = net.nearest(x, z, 20, (o) => o !== w.A.r && o !== w.B.r && !o.hidden && o.kind !== 'runway' && o.kind !== 'taxiway'); return !!q && q.d < q.road.w / 2 - 0.3; };
-        if (other(cx, cz) && other(w.co[0], w.co[2])) continue;
+        // Ecke weglassen, sobald einer ihrer Punkte (Ecke, Enden, Mitte) auf einer fremden Fahrbahn läge
+        if ([[cx, 0, cz], w.co, w.sA, w.sB, ...w.chain.filter((_, q) => q % 2 === 0)].some((p) => other(p[0], p[2]))) continue;
         walkCorner(mb, w, s0, s1);
       }
     } else {

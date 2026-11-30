@@ -303,6 +303,7 @@ export class AnimalManager {
       this._legs(m, d.phase, Math.min(0.75, d.sp * 0.32));
       m.tail.rotation.x = 0.2 + Math.sin(this.t * (d.sp > 0.5 ? 14 : 6)) * 0.12;
       m.tail.rotation.z = Math.sin(this.t * 9) * 0.45;
+      this._blockPlayer(d, o, y);
       // Leine: von der Hand des Besitzers zum Halsband, leicht durchhängend
       const vis = !!(o.human && o.human.group.visible && o.alive);
       m.root.visible = vis || !o.human;
@@ -316,6 +317,33 @@ export class AnimalManager {
         d.leash.geometry.attributes.position.needsUpdate = true;
       }
     }
+  }
+
+  // Hund und Leine sind für die Spielfigur fest: Man läuft nicht durch den Hund und nicht durch die Leine (Strecke vom
+  // Besitzer zum Hund), sondern wird zur Seite geschoben, von der man kam
+  _blockPlayer(d, o, y) {
+    const p = this.game.player;
+    if (!p.alive || p.vehicle || !o.alive || Math.abs(p.y - y) > 1.4) { d.pside = 0; return; }
+    const R = (p.radius || 0.4) + 0.05;
+    // Hund
+    let dx = p.x - d.x, dz = p.z - d.z, l = Math.hypot(dx, dz);
+    const rd = R + 0.3 * d.k;
+    if (l < rd && l > 1e-4) { p.x = d.x + (dx / l) * rd; p.z = d.z + (dz / l) * rd; }
+    // Leine (Hand ≈ Besitzer, Halsband ≈ Hund)
+    const ax = o.x, az = o.z, ex = d.x - ax, ez = d.z - az, L2 = ex * ex + ez * ez;
+    if (L2 < 0.04) return;
+    const t = ((p.x - ax) * ex + (p.z - az) * ez) / L2;
+    const side = Math.sign(ex * (p.z - az) - ez * (p.x - ax)) || 1;
+    if (t <= 0.04 || t >= 0.96) { d.pside = side; return; }
+    const qx = ax + ex * t, qz = az + ez * t;
+    dx = p.x - qx; dz = p.z - qz; l = Math.hypot(dx, dz);
+    if (l >= R) { d.pside = side; return; }
+    // Auf der Seite bleiben, von der man kam (auch wenn man in einem Bild schon halb hindurch ist)
+    const keep = d.pside || side, L = Math.sqrt(L2), nx = -ez / L * keep, nz = ex / L * keep;
+    p.x = qx + nx * R; p.z = qz + nz * R;
+    const vn = (p.vx || 0) * nx + (p.vz || 0) * nz;
+    if (vn < 0) { p.vx -= vn * nx; p.vz -= vn * nz; }
+    d.pside = keep;
   }
 
   _cats(dt, px, pz, near) {

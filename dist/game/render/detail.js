@@ -351,7 +351,18 @@ export class DetailBuilder {
             const off = r.w / 2 + 1.5;
             const x = px + nx * off * side, z = pz + nz * off * side;
             const drop = py - hAt(x + nx * side * 3, z + nz * side * 3);
-            if (drop > (kind === 'scenic' ? 2.0 : 4.5)) list.push({ t: 'wallseg', x, y: hAt(x, z) - 0.2, z, r: Math.atan2(-tz, tx), s: 1, v: 0 });
+            if (drop <= (kind === 'scenic' ? 2.0 : 4.5)) continue;
+            // nicht auf eine andere Straße (Serpentine: unter dem Abhang liegt der nächste Ast) – über die ganze Mauerlänge
+            const net = this.ctx.net, wl = 2.2;
+            if ([-wl, 0, wl].some((e) => {
+              const q = net.nearest(x + tx * e, z + tz * e, 30, (o) => !o.hidden);
+              if (!q || q.d >= q.road.w / 2 + Math.max(0, q.road.sw) + 3) return false;
+              // die eigene Straße nur, wenn es ein anderer Ast ist (Kehre), nicht die Stelle, an der die Mauer steht
+              return q.road !== r || Math.abs(q.road.cum[q.i] + (q.road.cum[q.i + 1] - q.road.cum[q.i]) * q.t - s) > 12;
+            })) continue;
+            // auf den tiefsten Punkt unter der Mauer (am Hang schwebte ein Ende sonst in der Luft)
+            const wy = Math.min(hAt(x, z), hAt(x + tx * 2, z + tz * 2), hAt(x - tx * 2, z - tz * 2)) - 0.2;
+            list.push({ t: 'wallseg', x, y: wy, z, r: Math.atan2(-tz, tx), s: 1, v: 0 });
           }
         }
       }

@@ -136,8 +136,14 @@ export class Game {
     // Eigene Fahrzeuge (in der Garage geparkt oder gekauft) lösen nie eine Fahndung aus
     const own = ch.isPlayer && v.ownedIdx != null;
     if (seat === 0 && v.driver && v.driver !== ch) {
+      const victim = v.driver;
       this.ejectDriver(v, true);
-      if (ch.isPlayer && !own) this.police.crime('carjack', ch, v.x, v.z);
+      // Fahrzeug geklaut: Ein Polizist meldet es immer, ein normaler Fahrer nur mit 50 % Wahrscheinlichkeit – er ruft
+      // nach ein paar Sekunden die Polizei (1 Stern), sofern er dann noch lebt
+      if (ch.isPlayer && !own) {
+        if (victim.kind === 'cop') this.police.crime('carjack', ch, v.x, v.z, true);
+        else if (Math.random() < 0.5) this.police.reportLater('carjack', victim, 2.5 + Math.random() * 2.5);
+      }
     }
     ch.state = 'vehicle'; ch.vehicle = v; ch.seat = seat;
     ch.intent.mx = ch.intent.mz = 0;
@@ -599,7 +605,7 @@ export class Game {
     this.teleport(d.x, d.z);
     p.h = d.h || 0; p.camYaw = p.h;
     if (d.vehicle) {
-      const ah = d.vehicle.type === 'artbus' ? 16 : 4;   // Gelenkbus: Hinterwagen nicht auf den Spieler
+      const ah = d.vehicle.type === 'dartbus' ? 24 : d.vehicle.type === 'artbus' ? 16 : 4;   // Gelenkbus: Hinterwagen nicht auf den Spieler
       const v = this.vehicles.spawn(d.vehicle.type, d.x + Math.sin(p.h) * ah, d.z + Math.cos(p.h) * ah, p.h, { owner: 'abandoned', paint: d.vehicle.paint });
       v.keep = true;
       if (d.vehicle.ownedIdx != null && this.owned.vehicles[d.vehicle.ownedIdx]) v.ownedIdx = d.vehicle.ownedIdx;
@@ -614,7 +620,7 @@ export class Game {
     let x = p.x + f.x * 7, z = p.z + f.z * 7, h = p.camYaw;
     const cls = (this.constructor.TYPES || {})[typeKey];
     void T; void cls;
-    if (typeKey === 'artbus') { x = p.x + f.x * 18; z = p.z + f.z * 18; }   // Gelenkbus: Hinterwagen nicht auf den Spieler
+    if (typeKey === 'artbus' || typeKey === 'dartbus') { const k = typeKey === 'dartbus' ? 26 : 18; x = p.x + f.x * k; z = p.z + f.z * k; }   // Gelenkbus: Hinterwagen nicht auf den Spieler
     const water = ['speedboat', 'yacht', 'jetski'].includes(typeKey);
     if (water) {
       // nächstes Wasser suchen

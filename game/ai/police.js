@@ -42,10 +42,14 @@ export class PoliceManager {
     this.disabled = false;
     this._last = {};       // Zeitpunkt des letzten gezählten Vergehens je Art
     this.standT = 0;       // Sekunden seit Ende der Fahndung
+    this.reports = [];     // verzögerte Anzeigen von Zeugen { kind, w (Zeuge), t (Sekunden bis zum Anruf) }
   }
 
+  // Ein Zeuge ruft nach delay Sekunden die Polizei (z. B. der Fahrer eines geklauten Autos)
+  reportLater(kind, witness, delay) { this.reports.push({ kind, w: witness, t: delay }); }
+
   clear(silent = false) {
-    this.heat = 0; this.wanted = 0; this.evade = 0; this.arrestT = 0;
+    this.heat = 0; this.wanted = 0; this.evade = 0; this.arrestT = 0; this.reports = [];
     if (!silent) this.game.ui?.notify('Fahndung beendet', 'info');
     this.game.onWantedChanged?.(0, false);
   }
@@ -86,7 +90,17 @@ export class PoliceManager {
 
   update(dt) {
     const g = this.game, p = g.player;
-    if (!p.alive) return;
+    if (!p.alive) { this.reports = []; return; }
+    // Anzeigen von Zeugen: Wer noch lebt, ruft an – das gibt die Fahndung, auch ohne weitere Zeugen
+    for (let i = this.reports.length - 1; i >= 0; i--) {
+      const r = this.reports[i];
+      if ((r.t -= dt) > 0) continue;
+      this.reports.splice(i, 1);
+      if (!r.w || !r.w.alive) continue;
+      r.w.say?.(['¡Policía! ¡Me han robado el coche!', 'Polizei? Mein Auto wurde gestohlen!'][Math.floor(Math.random() * 2)], 3);
+      this.crime(r.kind, p, r.w.x, r.w.z, true);
+      g.ui?.notify('Der Fahrer hat den Diebstahl bei der Polizei gemeldet', 'warn', 3500);
+    }
     // Sichtkontakt
     this.seen = false;
     if (this.wanted > 0) {
@@ -94,7 +108,7 @@ export class PoliceManager {
       const check = (x, y, z) => g.physics.lineOfSight(x, y, z, p.x, py, p.z);
       for (const c of this.foot) if (c.alive && Math.hypot(c.x - p.x, c.z - p.z) < (soft(this.wanted) ? 38 + this.wanted * 6 : 80) && check(c.x, c.y + 1.5, c.z)) { this.seen = true; break; }
       if (!this.seen) for (const v of this.units) if (v.alive && !v.exploded && Math.hypot(v.x - p.x, v.z - p.z) < (soft(this.wanted) ? 36 + this.wanted * 6 : 75) && check(v.x, v.y + 1.4, v.z)) { this.seen = true; break; }
-      for (const h of [this.heli, this.heli2]) if (!this.seen && h && h.alive && Math.hypot(h.x - p.x, h.z - p.z) < 160) this.seen = true;
+      for (const h of [this.heli, this.heli2]) if (!this.seen && h && h.alive && !h.ai?.leaving && Math.hypot(h.x - p.x, h.z - p.z) < 160) this.seen = true;
       // Fahndungsbereich: folgt dem Spieler, solange die Polizei ihn sieht; sonst bleibt er an der letzten bekannten Stelle
       const ax = p.vehicle ? p.vehicle.x : p.x, az = p.vehicle ? p.vehicle.z : p.z;
       if (!this.area) this.area = { x: ax, z: az, r: areaRadius(this.wanted) };
@@ -431,9 +445,24 @@ export class PoliceManager {
     const h = this[slot], g = this.game, p = g.player;
     if (!h) return;
     if (!h.alive || h.exploded) { if (h.exploded && h.wreckT > 25) { g.vehicles.remove(h); this[slot] = null; } return; }
+    const a = h.ai;
+    // Hubschrauber nur ab 4 Sternen (der zweite ab 6): Sinkt die Fahndung darunter, dreht er ab, steigt und fliegt davon
+    if (this.wanted >= (slot === 'heli2' ? 6 : 4)) a.leaving = false;   // wieder genug Sterne: kehrt um
+    else {
+      if (!a.leaving) { a.leaving = true; a.away = Math.atan2(h.z - p.z, h.x - p.x); }
+      const sp = 36, ax = Math.cos(a.away), az = Math.sin(a.away);
+      h.vx += (ax * sp - h.vx) * Math.min(1, dt * 0.8); h.vz += (az * sp - h.vz) * Math.min(1, dt * 0.8);
+      h.vy += (6 - h.vy) * Math.min(1, dt);
+      h.h += wrapPi(Math.atan2(ax, az) - h.h) * Math.min(1, dt * 1.2);
+      h.x += h.vx * dt; h.z += h.vz * dt; h.y += h.vy * dt;
+      h.pitch = 0.16; h.roll = 0; h.speed = Math.hypot(h.vx, h.vz); h.heliRotor = 1;
+      if (h.refs.rotor) h.refs.rotor.rotation.y += dt * 30;
+      if (h.refs.tailRotor) h.refs.tailRotor.rotation.x += dt * 40;
+      if (Math.hypot(h.x - p.x, h.z - p.z) > 420) { g.vehicles.remove(h); this[slot] = null; }
+      return;
+    }
     const kp = this.knownPos();
     const px = kp.x, pz = kp.z;
-    const a = h.ai;
     a.angle += dt * 0.35;
     const wx = px + Math.cos(a.angle) * 45, wz = pz + Math.sin(a.angle) * 45;
     const dx = wx - h.x, dz = wz - h.z, d = Math.hypot(dx, dz);

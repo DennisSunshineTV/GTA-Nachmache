@@ -3,6 +3,9 @@ import { Character } from '../entities/character.js';
 import { Router, laneTarget, projectOnRoad } from './router.js';
 import { clamp, wrapPi, mulberry32, noise2 } from '../util.js';
 import { LU } from '../world/landuse.js';
+import { junctionOf, armPoint, armTrim } from '../world/junction.js';
+
+const ZEBRA_S = 3.1;   // Mitte des Zebrastreifens hinter der Kreuzungsfläche (wie render/roadgeom.js)
 
 const SAY_FLEE = ['¡Ay Dios mío!', 'Hilfe!', '¡Policía!', 'Nicht schießen!', 'Neeeein!', '¡Socorro!', 'Lauft weg!'];
 const SAY_BUMP = ['¡Oye!', 'Hey, pass auf!', '¡Cuidado!', 'Spinnst du?!', 'Idiot!', '¡Imbécil!'];
@@ -58,7 +61,11 @@ export class PedManager {
         const t = laneTarget(net, r, true, s, off, {});
         if (g.physics.groundHeight(t.px, t.pz) < 0.1 || g.physics.poolAt(t.px, t.pz)) continue;
         if (Math.hypot(t.px - px, t.pz - pz) < rMin * 0.8) continue;
-        const p = this._make(outfit, t.px, t.pz, { mode: outfit === 'vendor' ? 'idle' : nearClub && night && Math.random() < 0.45 ? 'dance' : 'walk' }, { road: r, fwd: Math.random() < 0.5, s, side, off });
+        // Laufrichtung zufällig, aber auf DEM Gehweg, auf dem die Figur steht (Seite und Strecke gelten in Laufrichtung) –
+        // sonst liefe sie erst schräg über die Straße zum gegenüberliegenden Gehweg
+        const fwd = Math.random() < 0.5;
+        const route = fwd ? { road: r, fwd, s, side, off } : { road: r, fwd, s: r.len - s, side: -side, off: -off };
+        const p = this._make(outfit, t.px, t.pz, { mode: outfit === 'vendor' ? 'idle' : nearClub && night && Math.random() < 0.45 ? 'dance' : 'walk' }, route);
         return p;
       }
       // Land: wenige Wanderer/Bauern
@@ -173,10 +180,22 @@ export class PedManager {
   _walk(c, dt) {
     const g = this.game, net = g.ctx.net, a = c.ai, I = c.intent, r = a.route;
     if (!r) { a.mode = 'wander'; return; }
+    const speed = a.outfit === 'jogger' ? 1 : a.outfit === 'elder' ? 0.35 : 0.5;
+    // Weg über die Kreuzung: Wegpunkte um die Ecken und über die Zebrastreifen
+    if (a.wps && a.wps.length) {
+      const w = a.wps[0], dx = w[0] - c.x, dz = w[1] - c.z, l = Math.hypot(dx, dz);
+      if (l > 25) { a.wps = null; return; }          // nach Flucht o. Ä. weit weg: Weg verwerfen
+      if (l < 0.7) { a.wps.shift(); if (!a.wps.length) { a.wps = null; r.s = projectOnRoad(net, r.road, c.x, c.z, r.s, r.fwd); } }
+      else { I.mx = dx / l; I.mz = dz / l; I.speed = speed; I.sprint = false; return; }
+    }
     r.s = projectOnRoad(net, r.road, c.x, c.z, r.s, r.fwd);
-    if (r.road.len - r.s < 2.5) {
+    // Am Ende des Gehwegs (auf Höhe des Zebrastreifens) den Weg über die Kreuzung planen
+    const endTrim = armTrim(net, r.road, r.fwd ? 'b' : 'a');
+    if (r.road.len - r.s < Math.max(2.5, endTrim + ZEBRA_S)) {
       const node = r.fwd ? r.road.b : r.road.a;
       const e = this.router.pickNext(node, r.road, null);
+      const plan = e ? this._crossPlan(node, r, e) : null;
+      if (plan) { a.wps = plan.wps; r.road = e.road; r.fwd = e.fwd; r.side = plan.side; r.s = plan.s; r.off = (e.road.w / 2 + Math.max(e.road.sw, 2) * 0.5) * r.side; return; }
       if (e) { r.road = e.road; r.fwd = e.fwd; r.s = 0.5; r.off = (e.road.w / 2 + Math.max(e.road.sw, 2) * 0.5) * r.side; }
       else r.fwd = !r.fwd;
     }
@@ -190,6 +209,47 @@ export class PedManager {
       a.t = 8 + Math.random() * 25;
       if (Math.random() < 0.18 && a.outfit !== 'jogger') { a.mode = 'idle'; a.t = 4 + Math.random() * 8; }
     }
+  }
+
+  // Weg über eine Kreuzung vom Gehweg der Straße r (Ende am Knoten) zum Gehweg der Straße e. Die Arme der Kreuzung sind
+  // nach Winkel sortiert; zwischen zwei Nachbararmen liegt eine Gehweg-Ecke. Um eine Ecke geht man frei herum, über einen
+  // Arm nur auf dessen Zebrastreifen. Gewählt wird die Richtung mit den wenigsten Überquerungen.
+  // Liefert { wps: [[x,z],…], side, s } (side/s für die neue Straße) oder null (keine Kreuzung → wie bisher)
+  _crossPlan(nodeId, r, e) {
+    const net = this.game.ctx.net, node = net.nodes[nodeId];
+    const jn = junctionOf(net, node);
+    if (!jn) return null;
+    const arms = jn.arms, m = arms.length;
+    const idx = (road, end) => arms.findIndex((q) => q.r === road && q.end === end);
+    const i = idx(r.road, r.fwd ? 'b' : 'a'), t = idx(e.road, e.fwd ? 'a' : 'b');
+    if (i < 0 || t < 0) return null;
+    const walkOff = (A) => A.h + Math.max(A.sw, 2) * 0.5;
+    const zs = (A) => (A.trim ?? armTrim(net, A.r, A.end)) + ZEBRA_S;
+    // Punkt auf dem Gehweg von Arm A an der Ecke zum Nachbarn in Richtung dir (+1 = nächster Arm, −1 = vorheriger)
+    const pt = (A, dir) => { const p = armPoint(net, A, zs(A), (dir > 0 ? 1 : -1) * walkOff(A)); return [p[0], p[2]]; };
+    // Ich stehe (Blick zum Knoten) rechts → an der Ecke zum vorherigen Arm (dir −1), links → zum nächsten (dir +1)
+    const myDir = r.side > 0 ? -1 : 1;
+    const steps = (dir) => { let k = 0, a = i; while (a !== t) { a = (a + dir + m) % m; k++; if (k > m) break; } return k; };
+    const cost = (dir) => (dir === myDir ? 0 : 1) + Math.max(0, steps(dir) - 1) + (t === i ? 1 : 0);
+    let dir = cost(1) <= cost(-1) ? 1 : -1;
+    if (t === i) dir = myDir;                       // umkehren: nur die eigene Straße überqueren
+    const wps = [];
+    let a = i;
+    if (t === i) wps.push(pt(arms[i], myDir), pt(arms[i], -myDir));                      // umkehren: eigene Straße queren
+    else if (dir !== myDir) wps.push(pt(arms[i], -dir), pt(arms[i], dir));               // eigene Straße auf dem Zebrastreifen queren
+    else wps.push(pt(arms[i], dir));
+    if (t !== i) {
+      for (let guard = 0; guard < m; guard++) {
+        const b = (a + dir + m) % m;
+        wps.push(pt(arms[b], -dir));                // um die Ecke auf den Gehweg des nächsten Arms
+        if (b === t) break;
+        wps.push(pt(arms[b], dir));                 // diesen Arm auf seinem Zebrastreifen queren
+        a = b;
+      }
+    }
+    // auf der neuen Straße (Blick vom Knoten weg) liegt die Seite zum vorherigen Arm links (−1), zum nächsten rechts (+1)
+    const side = t === i ? (myDir < 0 ? 1 : -1) : dir > 0 ? -1 : 1;
+    return { wps, side, s: zs(arms[t]) };
   }
 
   _wander(c, dt) {

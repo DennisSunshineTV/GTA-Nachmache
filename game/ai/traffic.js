@@ -3,13 +3,19 @@ import { Character } from '../entities/character.js';
 import { Router, laneTarget } from './router.js';
 import { newRail, laneOffset, plan, poseAhead, curveLimit, attachRail } from './rail.js';
 
+function pathsTouch(p, q, d) {
+  const d2 = d * d;
+  for (let i = 0; i < p.length; i += 2) for (let j = 0; j < q.length; j += 2) { const dx = p[i][0] - q[j][0], dz = p[i][1] - q[j][1]; if (dx * dx + dz * dz < d2) return true; }
+  return false;
+}
+
 const URBAN = new Set(['street', 'avenue', 'promenade', 'alley', 'quay']);
 const pickW = (rnd, table) => { let t = 0; for (const [, w] of table) t += w; let r = rnd() * t; for (const [k, w] of table) { r -= w; if (r <= 0) return k; } return table[0][0]; };
 
 const TABLES = {
   highway: [['compact', 0.16], ['sports', 0.12], ['luxury', 0.1], ['suv', 0.14], ['van', 0.12], ['truck', 0.14], ['coupe', 0.08], ['pickup', 0.08], ['taxi', 0.03], ['bus', 0.03]],
-  urban: [['compact', 0.22], ['taxi', 0.12], ['suv', 0.1], ['luxury', 0.08], ['sports', 0.07], ['coupe', 0.08], ['van', 0.07], ['econelo', 0.05], ['moto', 0.1], ['pickup', 0.04], ['bus', 0.06], ['artbus', 0.04], ['truck', 0.04]],
-  avenue: [['compact', 0.18], ['taxi', 0.14], ['suv', 0.1], ['luxury', 0.1], ['sports', 0.08], ['coupe', 0.07], ['van', 0.08], ['econelo', 0.03], ['moto', 0.08], ['bus', 0.08], ['artbus', 0.07], ['truck', 0.05]],
+  urban: [['compact', 0.22], ['taxi', 0.12], ['suv', 0.1], ['luxury', 0.08], ['sports', 0.07], ['coupe', 0.08], ['van', 0.07], ['econelo', 0.05], ['moto', 0.1], ['pickup', 0.04], ['bus', 0.06], ['artbus', 0.04], ['dartbus', 0.015], ['truck', 0.04]],
+  avenue: [['compact', 0.18], ['taxi', 0.14], ['suv', 0.1], ['luxury', 0.1], ['sports', 0.08], ['coupe', 0.07], ['van', 0.08], ['econelo', 0.03], ['moto', 0.08], ['bus', 0.08], ['artbus', 0.07], ['dartbus', 0.04], ['truck', 0.05]],
   rural: [['compact', 0.2], ['suv', 0.16], ['pickup', 0.14], ['truck', 0.08], ['moto', 0.1], ['van', 0.1], ['tractor', 0.1], ['coupe', 0.06], ['sports', 0.06]],
   scenic: [['sports', 0.2], ['moto', 0.2], ['luxury', 0.12], ['coupe', 0.1], ['suv', 0.14], ['compact', 0.14], ['pickup', 0.06], ['bus', 0.04]],
 };
@@ -66,9 +72,10 @@ export class TrafficManager {
     if (g.player && Math.hypot(t.px - g.player.x, t.pz - g.player.z) < rMin * 0.8) return null;
     let type = pickW(Math.random, TABLES[grp]);
     // Gelenkbus: auch hinter dem Vorderwagen (Hinterwagen) muss Platz sein, sonst ein normaler Bus
-    if (type === 'artbus') {
-      const tl = Math.hypot(t.tx, t.tz) || 1, bx = t.px - (t.tx / tl) * 11, bz = t.pz - (t.tz / tl) * 11;
-      if (s < 14 || g.vehicles.list.some((v) => Math.hypot(v.x - bx, v.z - bz) < 12)) type = 'bus';
+    if (type === 'artbus' || type === 'dartbus') {
+      const back = type === 'dartbus' ? [11, 19] : [11], tl = Math.hypot(t.tx, t.tz) || 1;
+      const free = back.every((b) => { const bx = t.px - (t.tx / tl) * b, bz = t.pz - (t.tz / tl) * b; return !g.vehicles.list.some((v) => Math.hypot(v.x - bx, v.z - bz) < 12); });
+      if (s < 8 + back[back.length - 1] || !free) type = 'bus';
     }
     const night = g.atm.night > 0.5;
     if (grp !== 'highway' && night && Math.random() < 0.3) return null;
@@ -80,10 +87,11 @@ export class TrafficManager {
     v.driver = drv; v.engineOn = true;
     g.addCharacter(drv);
     // nie schneller als das Fahrzeug kann (Econelo: 45 km/h)
-    const limit = Math.min(v.T.maxSpeed * 0.95, r.speed * (0.8 + Math.random() * 0.25) * (type === 'bus' || type === 'artbus' || type === 'truck' ? 0.85 : type === 'sports' ? 1.1 : 1));
-    v.ai = { kind: 'traffic', limit, panic: 0, moving: true, blocked: 0, ghost: 0, pass: 0, loose: 0, group: grp, police };
+    const limit = Math.min(v.T.maxSpeed * 0.95, r.speed * (0.8 + Math.random() * 0.25) * (type === 'bus' || type === 'artbus' || type === 'dartbus' || type === 'truck' ? 0.85 : type === 'sports' ? 1.1 : 1));
+    v.ai = { kind: 'traffic', limit, panic: 0, moving: true, blocked: 0, ghost: 0, pass: 0, loose: 0, group: grp, police, jwait: 0,
+      aggro: type === 'sports' && Math.random() < 0.5 };   // Rennwagen-Fahrer benehmen sich manchmal daneben (Vorfahrt, Unfälle)
     v.rail = newRail(r, fwd, s, lanes, limit * 0.5);
-    if (type === 'bus' || type === 'artbus') g.buses?.onSpawn(v);           // Linienbus mit Fahrgästen
+    if (type === 'bus' || type === 'artbus' || type === 'dartbus') g.buses?.onSpawn(v);           // Linienbus mit Fahrgästen
     v.speed = limit * 0.5; v.vx = Math.sin(v.h) * limit * 0.5; v.vz = Math.cos(v.h) * limit * 0.5;
     this.cars.push(v);
     return v;
@@ -187,7 +195,84 @@ export class TrafficManager {
     }
   }
 
+  // ---------- Vorfahrt: Reservierung der Fahrwege durch eine Kreuzung ----------
+  // Wer in eine Kreuzung (oder einen Kreisverkehr-Knoten) einfährt, meldet seinen Bogen an. Kreuzt oder berührt der eigene
+  // Bogen einen angemeldeten, hält das Fahrzeug an der Kreuzungskante, bis der andere durch ist. Hinterherfahren (gleicher
+  // Arm) ist immer erlaubt. Nach 12 s Warten fährt man trotzdem (keine ewige Blockade). Rüpel-Rennfahrer ignorieren es oft.
+  _yield(v, r, a, limit, dt) {
+    const occ = this.occ || (this.occ = new Map()), net = this.game.ctx.net;
+    if (a.occ) {
+      const o = a.occ, node = net.nodes[o.node];
+      const tail = v.sections?.length ? v.sections[v.sections.length - 1] : v;
+      // Freigabe: Bogen verlassen und das Heck (auch Anhänger) aus der Kreuzung
+      if (!v.rail || (!r.curve && Math.hypot(tail.x - node.x, tail.z - node.z) > o.rad + tail.hl + 1)) { this._release(v); return limit; }
+      // Noch vor der Kreuzung stehen geblieben (Schlange vorn): Anmeldung zurückgeben, später neu anfragen
+      if (!r.curve && r.next && Math.abs(r.speed) < 0.3) { o.idle = (o.idle || 0) + dt; if (o.idle > 1.5) this._release(v); } else o.idle = 0;
+      if (a.occ) return limit;
+    }
+    const n = r.next;
+    if (!n || r.curve || a.panic > 0) { a.jwait = 0; return limit; }
+    const dist = r.road.len - n.room - r.s - v.hl - 0.5;          // Front bis zum Beginn des Bogens (Kreuzungskante)
+    const stopD = (r.speed * r.speed) / (2 * v.T.brake * 0.55) + 4;
+    if (dist > stopD) return limit;
+    if (a.redWait) return limit;                                   // Ampel rot: erst die Ampel
+    const nodeId = r.fwd ? r.road.b : r.road.a, from = r.road.id * 2 + (r.fwd ? 1 : 0), node = net.nodes[nodeId];
+    const map = occ.get(nodeId);
+    const pts = n.bend.pts, w = v.hw;
+    let conflict = false;
+    if (map) for (const [o, c] of map) {
+      if (!o.alive || !o.rail || o.ai?.occ !== c) { map.delete(o); continue; }
+      if (c.from === from) continue;                               // hinterher (gleicher Arm, gleiche Richtung)
+      // nur wer wirklich in der Kreuzung ist oder hineinrollt, zählt (Wartende vor der Kreuzung nicht)
+      if (!o.rail.curve && Math.abs(o.rail.speed) < 1) continue;
+      if (pathsTouch(pts, c.pts, w + c.w + 0.7)) { conflict = true; break; }
+    }
+    // Fairness: Wer schon länger wartet und dessen Weg man kreuzt, fährt zuerst (sonst wartet die Nebenstraße ewig)
+    const reqs = this.req || (this.req = new Map());
+    let rq = reqs.get(nodeId);
+    const now = this.game.time;
+    if (!conflict && rq) for (const [o, q] of rq) {
+      if (o === v) continue;
+      if (!o.alive || !o.rail || !o.ai || o.ai.req !== q || now - q.seen > 1) { rq.delete(o); continue; }
+      if (q.from === from || q.ts >= (a.req?.ts ?? now)) continue;
+      if (pathsTouch(pts, q.pts, w + q.w + 0.7)) { conflict = true; break; }
+    }
+    // Kreuzung nicht zustellen: hinter dem Bogen muss Platz für das ganze Fahrzeug sein
+    const len = v.hl * 2 + (v.sections || []).reduce((t, q) => t + q.hl * 2 + 0.8, 0);
+    const ahead = this.blocker(v, Math.max(0, dist) + v.hl + n.bend.total + len + 3, false);
+    const exitBlocked = !!(ahead && ahead.gap > dist + 1 && ahead.vehicle && Math.abs(ahead.vehicle.speed) < 1.5);
+    const rude = a.aggro && (a.rudeAt === nodeId ? a.rude : (a.rudeAt = nodeId, a.rude = Math.random() < 0.35));
+    if (rude || (!exitBlocked && (!conflict || a.jwait > 20))) {
+      const c = { node: nodeId, from, pts, w, rad: 0 };
+      for (const p of pts) c.rad = Math.max(c.rad, Math.hypot(p[0] - node.x, p[1] - node.z));
+      if (!occ.has(nodeId)) occ.set(nodeId, new Map());
+      occ.get(nodeId).set(v, c);
+      a.occ = c; a.jwait = 0;
+      if (a.req) { reqs.get(a.req.node)?.delete(v); a.req = null; }
+      return limit;
+    }
+    if (conflict) {
+      a.jwait += dt;
+      if (!a.req || a.req.node !== nodeId) {
+        if (!rq) reqs.set(nodeId, (rq = new Map()));
+        a.req = { node: nodeId, from, pts, w, ts: now, seen: now };
+        rq.set(v, a.req);
+      }
+      a.req.seen = now;
+    }
+    a.redWait = true;                                               // wer dahinter steht, wartet geduldig (keine Überholmanöver)
+    return Math.min(limit, dist < 0.3 ? 0 : Math.sqrt(2 * 3 * (dist - 0.3)));
+  }
+
+  _release(v) {
+    const o = v.ai?.occ;
+    if (!o) return;
+    this.occ?.get(o.node)?.delete(v);
+    v.ai.occ = null;
+  }
+
   _remove(v) {
+    this._release(v);
     if (v.driver && v.driver.noHuman) { this.game.removeCharacter(v.driver); }
     for (const p of [...v.passengers]) if (!p.isPlayer) this.game.removeCharacter(p);   // Fahrgäste (Bus) verschwinden mit
     this.game.vehicles.remove(v);
@@ -200,7 +285,7 @@ export class TrafficManager {
     a.redWait = false;
     plan(net, r, (rail) => this._chooseNext(rail));
     // Zielgeschwindigkeit
-    const long = v.type === 'bus' || v.type === 'artbus' || v.type === 'truck';
+    const long = v.type === 'bus' || v.type === 'artbus' || v.type === 'dartbus' || v.type === 'truck';
     let limit = Math.min(a.limit * (a.panic > 0 ? 1.5 : 1), curveLimit(net, r, v.T.brake) * (long ? 0.8 : 1));
     // Hindernisse entlang der Spur (beim Vorbeifahren zählt das umfahrene Fahrzeug nicht)
     a.ghost = Math.max(0, a.ghost - dt); a.pass = Math.max(0, a.pass - dt);
@@ -216,8 +301,18 @@ export class TrafficManager {
       }
     }
     if (v.busSeats && this.game.buses) limit = this.game.buses.drive(v, r, limit, dt);   // Linienbus: an Haltestellen halten
+    limit = this._yield(v, r, a, limit, dt);                         // Vorfahrt an Kreuzungen und im Kreisverkehr
     const block = this.blocker(v, 7 + Math.max(0, r.speed) * 1.4, a.ghost > 0, a.pass > 0 ? a.passing : null);
     if (block) limit = block.gap < 2 ? 0 : Math.min(limit, (block.gap - 1.5) * 1.1);
+    // Gegenseitige Blockade (z. B. Abbieger in der Kreuzung und Wartender an der Einmündung halten sich gegenseitig auf):
+    // Nach 1,5 s fährt der, der schon in der Kreuzung ist (sonst die kleinere Nummer) – das andere Fahrzeug steht ja still
+    if (block && block.vehicle && block.vehicle.main.rail && Math.abs(r.speed) < 0.5 && Math.abs(block.vehicle.main.speed) < 0.5) {
+      const o = block.vehicle.main, ob = o.ai ? this.blocker(o, 7, false) : null;
+      if (ob && ob.vehicle && ob.vehicle.main === v) {
+        a.mutual = (a.mutual || 0) + dt;
+        if (a.mutual > 1.5 && (a.occ || (!o.ai.occ && v.id < o.id))) { a.ghost = 2.5; a.mutual = 0; }
+      } else a.mutual = 0;
+    } else a.mutual = 0;
     // in der Schlange vor einer roten Ampel: geduldig warten (nicht durchmogeln, nicht verschwinden)
     if (block && block.vehicle && block.vehicle.ai?.redWait) { a.redWait = true; a.blocked = 0; a.waited = 0; }
     // Blockade lösen: unter geführten Fahrzeugen klärt die Nummer die Vorfahrt, an stehenden Hindernissen wird vorbeigefahren
@@ -262,7 +357,7 @@ export class TrafficManager {
   blocker(v, reach, ignoreGuided = false, skip = null) {
     const g = this.game, net = g.ctx.net, D = reach + v.hl;
     const near = (o) => Math.abs(o.x - v.x) < D + 10 && Math.abs(o.z - v.z) < D + 10 && Math.abs(o.y - v.y) < 3;
-    const cars = g.vehicles.list.filter((o) => o !== v && o !== v.trailer && o !== skip && !(skip && o.tractor === skip) && o.alive && !(ignoreGuided && o.main.rail) && near(o));
+    const cars = g.vehicles.list.filter((o) => o !== v && o.main !== v && o !== skip && !(skip && o.main === skip) && o.alive && !(ignoreGuided && o.main.rail) && near(o));
     const people = g.allCharacters().filter((c) => c.alive && c.state !== 'vehicle' && near(c));
     if (!cars.length && !people.length) return null;
     for (let d = v.hl + 0.6; d <= D; d += 1.6) {

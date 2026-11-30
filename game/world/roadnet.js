@@ -34,6 +34,7 @@ export class RoadNet {
     this.roads = [];
     this.nodeHash = new SpatialHash(32);
     this.segHash = new SpatialHash(48);
+    this.surfHash = new SpatialHash(24);   // nur die befestigte Fläche (Fahrbahn + Gehweg) – für surfaceAt
     this.finalized = false;
   }
 
@@ -105,6 +106,7 @@ export class RoadNet {
     flattenJunctions(this);
     regrade(this);
     levelCrossings(this.roads);
+    flattenJunctions(this); regrade(this);   // levelCrossings kann Kreuzungsenden in der Nähe verbogen haben – Kreuzungen wieder eben (sonst schiefe Gehweg-Ecken)
     for (const r of this.roads) {
       for (let i = 0; i < r.pts.length - 1; i++) {
         const a = r.pts[i], b = r.pts[i + 1];
@@ -112,6 +114,7 @@ export class RoadNet {
         const seg = { r, i };
         this.segHash.insert(seg, Math.min(a[0], b[0]) - m, Math.min(a[1], b[1]) - m, Math.max(a[0], b[0]) + m, Math.max(a[1], b[1]) + m);
       }
+      this._surfInsert(r);
     }
     // Kreuzungsflächen als eigene Höhenquelle fürs Gelände: Ihre Fläche (und etwas darum, auch der Keil zwischen
     // spitz auseinanderlaufenden Armen) liegt auf Knotenhöhe – sonst richtet sich das Gelände am Rand nach dem schon
@@ -125,6 +128,7 @@ export class RoadNet {
       const m = rad + PAD_FLAT + PAD_FALL + BANK_EXTRA;
       this.padHash.insert({ x: n.x, z: n.z, y: n.y, rad }, n.x - m, n.z - m, n.x + m, n.z + m);
     }
+    for (const r of this.roads) r._trim = [armTrim(this, r, 'a'), armTrim(this, r, 'b')];
     for (const n of this.nodes) n._jn = undefined;
     this.finalized = true;
     hf.carve = (x, z, h) => this.carve(x, z, h);
@@ -141,6 +145,7 @@ export class RoadNet {
     const r = this.addRoad(kind, p, a, b, { name, noTraffic, w: w ?? undefined, flat, hidden });
     if (!r) return null;
     this._profile(r);
+    this._surfInsert(r);
     for (let i = 0; i < r.pts.length - 1; i++) {
       const A = r.pts[i], B = r.pts[i + 1];
       const m = (r.w * 0.5 + r.sw + r.fall) + 4 + BANK_EXTRA;
@@ -258,6 +263,38 @@ export class RoadNet {
     }
     const y = wSum > 1e-9 ? ySum / wSum : h;
     return h + (y - h) * wBest;
+  }
+
+  _surfInsert(r) {
+    if (r.hidden || !this.surfHash) return;
+    const m = r.w * 0.5 + Math.max(0, r.sw) + 0.3;
+    for (let i = 0; i < r.pts.length - 1; i++) {
+      const a = r.pts[i], b = r.pts[i + 1];
+      this.surfHash.insert({ r, i }, Math.min(a[0], b[0]) - m, Math.min(a[1], b[1]) - m, Math.max(a[0], b[0]) + m, Math.max(a[1], b[1]) + m);
+    }
+  }
+
+  // Höhe der Straßenoberfläche bei (x,z) wie gezeichnet (Fahrbahn +0,06 m, Gehweg +0,1 m; quer eben), sonst -Infinity.
+  // Fahrzeuge und Figuren stehen darauf – das Gelände darunter darf tiefer liegen (siehe carve)
+  surfaceAt(x, z) {
+    let best = -Infinity;
+    this.surfHash?.query(x, z, x, z, (seg) => {
+      const r = seg.r, a = r.pts[seg.i], b = r.pts[seg.i + 1];
+      const ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez || 1;
+      const tr0 = ((x - a[0]) * ex + (z - a[1]) * ez) / l2;
+      // nur neben dem Abschnitt (höchstens 1 m über sein Ende hinaus) – sonst bekäme ein Punkt weiter vorn am Hang die
+      // Höhe dieses Abschnitts (runde Kappe am Ende) und Fahrzeuge sprängen
+      if ((tr0 < 0 ? -tr0 : tr0 > 1 ? tr0 - 1 : 0) * Math.sqrt(l2) > 1) return;
+      const t = clamp(tr0, 0, 1);
+      const d = Math.hypot(x - a[0] - ex * t, z - a[1] - ez * t), half = r.w * 0.5;
+      const off = d <= half + 0.05 ? 0.06 : r.sw > 0 && d <= half + r.sw ? 0.1 : null;
+      if (off === null) return;
+      // In der Zurücknahme am Straßenende liegt nicht das Band, sondern die ebene Kreuzungsfläche auf Knotenhöhe
+      const s = r.cum[seg.i] + (r.cum[seg.i + 1] - r.cum[seg.i]) * t, tr = r._trim;
+      const y = tr && s < tr[0] ? this.nodes[r.a].y + off : tr && s > r.len - tr[1] ? this.nodes[r.b].y + off : r.ys[seg.i] + (r.ys[seg.i + 1] - r.ys[seg.i]) * t + off;
+      if (y > best) best = y;
+    });
+    return best;
   }
 
   // Deckung 0..1 durch Fahrbahn (für Fernsicht-Färbung des Geländes)
@@ -476,8 +513,8 @@ function regrade(net) {
       return junctionOf(net, node) ? Math.min(armTrim(net, r, e) + 2.5, r.len / 2) : 0;
     });
     let ia = 0, ib = n - 1;
-    while (ia < n - 1 && r.cum[ia + 1] <= ends[0] + 0.05) ia++;              // Toleranz: Punkt genau an der Kante (splitAtPads)
-    while (ib > 0 && r.cum[ib - 1] >= r.len - ends[1] - 0.05) ib--;
+    while (ia < n - 1 && r.cum[ia + 1] <= ends[0] + 0.2) ia++;               // Toleranz: Punkt genau an der Kante (splitAtPads)
+    while (ib > 0 && r.cum[ib - 1] >= r.len - ends[1] - 0.2) ib--;
     if (ib - ia < 2) continue;
     const ys = r.ys, cum = r.cum, yA = ys[ia], yB = ys[ib], L = cum[ib] - cum[ia];
     const G = Math.max(maxGrade(r), (Math.abs(yB - yA) / L) * 1.02);

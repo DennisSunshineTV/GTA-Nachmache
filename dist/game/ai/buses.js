@@ -22,9 +22,10 @@ export class BusService {
   // ---------- Fahrgäste im Bus ----------
   onSpawn(v) {
     if (!v.dims.seats) return;
-    v.busSeats = new Array(v.dims.seats.length + (v.trailer?.dims.seats?.length || 0)).fill(null);   // Gelenkbus: + Hinterwagen
+    // Gelenkbus: Plätze aller Wagenteile (Vorder-, Mittel-, Hinterwagen)
+    v.busSeats = new Array(v.dims.seats.length + v.sections.reduce((n, t) => n + (t.dims.seats?.length || 0), 0)).fill(null);
     v.busSeats[0] = v.driver;
-    const n = 2 + Math.floor(Math.random() * (v.trailer ? 16 : 8));
+    const n = 2 + Math.floor(Math.random() * 8 * (1 + v.sections.length));
     for (let k = 0; k < n; k++) {
       const ch = new Character(this.game, 'ped', v.x, v.z, { noHuman: true, outfit: pick(RIDERS) });
       this.game.addCharacter(ch);
