@@ -373,8 +373,11 @@ export class Player extends Character {
     if (v) {
       const sp = Math.abs(v.speed);
       tx = v.x; tz = v.z;
+      // Gelenkbus: Kamera auf die Mitte und die ganze Länge
+      const hl = v.trailer ? Math.hypot(v.x - v.trailer.x, v.z - v.trailer.z) / 2 + (v.hl + v.trailer.hl) / 2 : v.hl;
+      if (v.trailer) { tx = (v.x + v.trailer.x) / 2; tz = (v.z + v.trailer.z) / 2; }
       targetY = v.y + (v.cls === 'plane' || v.cls === 'heli' ? 1.8 : v.height * 0.55 + 0.4);
-      dist = (v.hl * 1.35 + 3.4) * (v.cls === 'plane' ? 2.8 : v.cls === 'heli' ? 2.2 : v.cls === 'boat' ? 1.3 : 1);
+      dist = (hl * 1.35 + 3.4) * (v.cls === 'plane' ? 2.8 : v.cls === 'heli' ? 2.2 : v.cls === 'boat' ? 1.3 : 1);
       dist *= 1 + clamp(sp / 120, 0, 0.35);
       fov = 62 + clamp(sp / 70, 0, 1) * 18;
       // Nach kurzer Ruhe hinter das Fahrzeug zurückschwenken

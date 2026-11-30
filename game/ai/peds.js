@@ -1,7 +1,7 @@
 // Passanten: spazieren auf Gehwegen, Strand, Joggen, Sonnenbaden, Tanzen, Reaktionen auf Gewalt.
 import { Character } from '../entities/character.js';
 import { Router, laneTarget, projectOnRoad } from './router.js';
-import { clamp, wrapPi, mulberry32 } from '../util.js';
+import { clamp, wrapPi, mulberry32, noise2 } from '../util.js';
 import { LU } from '../world/landuse.js';
 
 const SAY_FLEE = ['¡Ay Dios mío!', 'Hilfe!', '¡Policía!', 'Nicht schießen!', 'Neeeein!', '¡Socorro!', 'Lauft weg!'];
@@ -106,9 +106,15 @@ export class PedManager {
 
   _freeSand(x, z, y0) {
     const g = this.game, phys = g.physics;
-    if (g.ctx.coast.sdAt(x, z) < 1) return false;
+    const sd = g.ctx.coast.sdAt(x, z);
+    if (sd < 1) return false;
+    // nur auf echtem Sand (wie die Geländefarbe in render/terrain.js: Strandbreite 22–34 m, darin sicher Sand) oder im
+    // Beachclub – nicht auf Wiese, Kreuzungen oder Stadtflächen
+    const lu = g.ctx.landuse.get(x, z);
+    if (lu === LU.BEACHCLUB) { /* Liegefläche des Clubs */ }
+    else if (lu !== LU.NONE || y0 > 6 || sd > 22 + 12 * noise2(x / 70, z / 70, 4) - 14) return false;
     if (Math.abs(phys.groundHeight(x, z) - y0) > 0.14) return false;
-    if (phys.platformHeight(x, z) > -Infinity || g.ctx.net.covers(x, z, 0.6)) return false;
+    if (phys.platformHeight(x, z) > -Infinity || g.ctx.net.covers(x, z, 0.6) || g.ctx.net.onPad(x, z, 1)) return false;
     return !phys.pushCircle({ x, z }, 0.25, y0 + 0.05, y0 + 0.5);
   }
 

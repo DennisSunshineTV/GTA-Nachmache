@@ -25,7 +25,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 const frame = () => new Promise((r) => { requestAnimationFrame(() => r()); setTimeout(r, 120); });
 
 // Fahrzeuge, die Verkehr, Parkplätze und Polizei später erzeugen – jede Lackierung hat eigene Geometrie (bodyGeoCache)
-const WARM_VEHICLES = ['compact', 'suv', 'sports', 'luxury', 'coupe', 'van', 'pickup', 'taxi', 'econelo', 'moto', 'police', 'bus', 'truck'];
+const WARM_VEHICLES = ['compact', 'suv', 'sports', 'luxury', 'coupe', 'van', 'pickup', 'taxi', 'econelo', 'moto', 'police', 'bus', 'artbus', 'artbus_r', 'truck'];
 
 async function warmUp(game, engine, progress) {
   const R = engine.renderer, scene = engine.scene;

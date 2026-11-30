@@ -243,7 +243,7 @@ export class Effects {
   // Räder; teils brennend mit Rauchspur), Druckwelle, aufsteigende Rauchsäule, Brandfleck. Schaden wie explosion().
   vehicleExplosion(v) {
     const x = v.x, y = v.y + 0.9, z = v.z, rnd = Math.random;
-    const big = v.cls === 'plane' || v.cls === 'heli' || v.type === 'bus' || v.type === 'truck' ? 1.5 : v.cls === 'bike' ? 0.7 : 1;
+    const big = v.cls === 'plane' || v.cls === 'heli' || v.type === 'bus' || v.type === 'artbus' || v.type === 'truck' ? 1.5 : v.cls === 'bike' ? 0.7 : 1;
     // 1) greller Kern
     for (let i = 0; i < 8; i++) this.fireP.spawn(x + (rnd() - 0.5), y, z + (rnd() - 0.5), (rnd() - 0.5) * 3, rnd() * 3, (rnd() - 0.5) * 3, 0.2, 5.5 * big, 2.5 * big, [3.6, 2.6, 1.3, 0.9], [2.4, 0.9, 0.2, 0]);
     // 2) Feuerball: nach außen und oben, wird größer und dunkler

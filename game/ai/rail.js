@@ -143,7 +143,7 @@ export function attachRail(net, v, reach, filter) {
   if (!nr || Math.abs(v.y - nr.y) > 3) return false;
   const r = nr.road, at = r.cum[nr.i] + (r.cum[nr.i + 1] - r.cum[nr.i]) * nr.t;
   const p = net.pointAt(r, at, {});
-  const hx = Math.sin(v.h), hz = Math.cos(v.h), fwd = hx * p.dx + hz * p.dz >= 0, off = laneOffset(r);
+  const hx = Math.sin(v.h), hz = Math.cos(v.h), fwd = r.oneway || hx * p.dx + hz * p.dz >= 0, off = laneOffset(r);
   const s1 = Math.min(r.len, (fwd ? at : r.len - at) + 12);
   v.rail = newRail(r, fwd, s1, off, Math.max(0, v.speed));
   v.rail.curve = { ...bend({ x: v.x, z: v.z, dx: hx, dz: hz }, lanePose(net, r, fwd, s1, off)), road: r, fwd, s1, off, s: 0 };

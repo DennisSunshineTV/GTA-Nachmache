@@ -345,7 +345,7 @@ export class Character {
     };
     if (this.state === 'air') { st.speed = 0; }
     H.update(dt, st);
-    if (seated) H.group.rotation.set(this._tiltX || 0, veh.h, this._tiltZ || 0);   // Neigung des Autos (nach dem Zurücksetzen in update)
+    if (seated) H.group.rotation.set(this._tiltX || 0, this._seatH ?? veh.h, this._tiltZ || 0);   // Neigung des Autos (nach dem Zurücksetzen in update)
     if (this.state === 'dead' && this.deadT > 0) H.group.position.y = this.y;
   }
 
@@ -353,16 +353,20 @@ export class Character {
   resyncSeat() {
     const v = this.state === 'vehicle' ? this.vehicle : null;
     if (!v || !this.human || !this.human.group.visible) return;
-    if (v.dims.cabin) { this._seatPose(this.human, v); this.human.group.rotation.set(this._tiltX || 0, v.h, this._tiltZ || 0); }
+    if (v.dims.cabin) { this._seatPose(this.human, v); this.human.group.rotation.set(this._tiltX || 0, this._seatH ?? v.h, this._tiltZ || 0); }
     else { this._followVehicle(0); this.human.group.position.set(this.x, this.y, this.z); this.human.group.rotation.y = this.h; }
   }
 
   // Sitzplatz im Auto mit der vollen Lage des Fahrzeugs (Nicken, Wanken, Federung): so bleibt der Kopf immer unter dem Dach
   _seatPose(H, v) {
-    const grp = v.group, s = v.dims.seat, i = this.seat || 0, list = v.dims.seats;
+    let grp = v.group, list = v.dims.seats, k = this.seat || 0;
+    const s = v.dims.seat, i = this.seat || 0;
+    // Gelenkbus: Plätze hinter denen des Vorderwagens liegen im Hinterwagen
+    if (list && k >= list.length && v.trailer?.dims.seats) { k -= list.length; grp = v.trailer.group; list = v.trailer.dims.seats; }
+    this._seatH = grp.rotation.y;
     grp.updateMatrix();
     const side = i === 0 ? 1 : -1;
-    if (list && list[i]) _seatV.set(list[i].x, list[i].y - 0.55, list[i].z).applyMatrix4(grp.matrix);   // Bus: feste Sitzplätze
+    if (list && list[k]) _seatV.set(list[k].x, list[k].y - 0.55, list[k].z).applyMatrix4(grp.matrix);   // Bus: feste Sitzplätze
     else _seatV.set(-s.x * side, s.y - 0.55, s.z - (i >= 2 ? 1.0 : 0)).applyMatrix4(grp.matrix);
     H.group.position.copy(_seatV);
     this._tiltX = grp.rotation.x; this._tiltZ = grp.rotation.z;

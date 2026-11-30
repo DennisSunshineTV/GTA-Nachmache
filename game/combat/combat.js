@@ -236,7 +236,7 @@ export class Combat {
     }
     // Fahrzeuge
     for (const v of game.vehicles.list) {
-      if (!v.alive || v === shooter.vehicle) continue;
+      if (!v.alive || v.main === shooter.vehicle) continue;
       if (Math.abs(v.x - org.x) > maxT + 8 || Math.abs(v.z - org.z) > maxT + 8) continue;
       const t = rayRect(org, d, v.x, v.z, v.hw, v.hl, v.h, v.y, v.y + v.height, bestT);
       if (t !== null && t < bestT) { bestT = t; kind = 'veh'; target = v; }

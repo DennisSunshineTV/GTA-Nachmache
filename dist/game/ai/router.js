@@ -8,7 +8,7 @@ export class Router {
   }
 
   _build() {
-    this.adj = this.net.nodes.map((n) => n.roads.filter((id) => !this.net.roads[id].noTraffic).map((id) => {
+    this.adj = this.net.nodes.map((n) => n.roads.filter((id) => !this.net.roads[id].noTraffic && (!this.net.roads[id].oneway || this.net.roads[id].a === n.id)).map((id) => {
       const r = this.net.roads[id];
       return { road: r, to: r.a === n.id ? r.b : r.a, fwd: r.a === n.id, cost: r.len / Math.max(6, r.speed) };
     }));

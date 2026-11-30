@@ -7,6 +7,7 @@ import { BUS_DOORS } from '../entities/vehicle_models.js';
 const WAIT_R = 170;                       // Wartende nur an Haltestellen in diesem Umkreis
 const DOOR_Z = BUS_DOORS[0].z;            // vordere Tür (lokal)
 const RIDERS = ['local', 'tourist', 'elder', 'business', 'worker', 'local', 'tourist'];
+const doorZ = (v) => v.dims.doors?.[0]?.z ?? DOOR_Z;   // vordere Tür des jeweiligen Busses
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 export class BusService {
@@ -21,9 +22,9 @@ export class BusService {
   // ---------- Fahrgäste im Bus ----------
   onSpawn(v) {
     if (!v.dims.seats) return;
-    v.busSeats = new Array(v.dims.seats.length).fill(null);
+    v.busSeats = new Array(v.dims.seats.length + (v.trailer?.dims.seats?.length || 0)).fill(null);   // Gelenkbus: + Hinterwagen
     v.busSeats[0] = v.driver;
-    const n = 2 + Math.floor(Math.random() * 8);
+    const n = 2 + Math.floor(Math.random() * (v.trailer ? 16 : 8));
     for (let k = 0; k < n; k++) {
       const ch = new Character(this.game, 'ped', v.x, v.z, { noHuman: true, outfit: pick(RIDERS) });
       this.game.addCharacter(ch);
@@ -51,6 +52,7 @@ export class BusService {
 
   // Tür (rechts, lokal −x) in Weltkoordinaten, out = Abstand nach außen
   door(v, out = 0.6) {
+    const DOOR_Z = doorZ(v);
     const fx = Math.sin(v.h), fz = Math.cos(v.h), lx = Math.cos(v.h), lz = -Math.sin(v.h);
     return { x: v.x + fx * DOOR_Z - lx * (v.hw + out), z: v.z + fz * DOOR_Z - lz * (v.hw + out) };
   }
@@ -74,7 +76,7 @@ export class BusService {
     let best = null, bd = 1e9;
     for (const st of list) {
       if (st.fwd !== r.fwd || b.served.has(st.id)) continue;
-      const d = st.sRail - DOOR_Z - r.s;                   // vordere Tür auf Höhe des Häuschens
+      const d = st.sRail - doorZ(v) - r.s;                   // vordere Tür auf Höhe des Häuschens
       if (d > -1.5 && d < bd) { bd = d; best = st; }
     }
     if (!best) return limit;

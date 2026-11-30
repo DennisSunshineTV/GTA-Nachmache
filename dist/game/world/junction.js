@@ -214,7 +214,7 @@ export function flattenJunctions(net) {
       for (let k = 0; k < r.pts.length; k++) {
         const s = a.end === 'a' ? r.cum[k] : len - r.cum[k];
         if (s > F + B) continue;
-        const w = B > 0 ? 1 - smooth(F, F + B, s) : (s <= F ? 1 : 0);
+        const w = B > 0 ? 1 - smooth(F, F + B, s) : (s <= F + 0.05 ? 1 : 0);
         r.ys[k] += (n.y - r.ys[k]) * w;
       }
     }

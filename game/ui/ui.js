@@ -631,7 +631,7 @@ export class UI {
         if (sp) txt = sp;
         else if (m) txt = `<kbd>${use}</kbd>${m.hint || 'Interagieren'}`;
         else {
-          const v = g.vehicles.nearest(p.x, p.z, 3.7, (q) => q.alive && !q.exploded && q.burning <= 0 && !(q.driver && q.driver.isPlayer));
+          const v = g.vehicles.nearest(p.x, p.z, 3.7, (q) => { q = q.tractor || q; return q.alive && !q.exploded && q.burning <= 0 && !(q.driver && q.driver.isPlayer); })?.main;
           if (v) txt = `<kbd>${use}</kbd>${v.driver ? 'Fahrer rausziehen' : 'Einsteigen'} · ${v.T.name}`;
         }
       }

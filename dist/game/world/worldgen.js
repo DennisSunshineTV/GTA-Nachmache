@@ -6,6 +6,7 @@ import { Landuse } from './landuse.js';
 import { RoadNet, routeLinks } from './roadnet.js';
 import { closeDeadEnds } from './deadends.js';
 import { splitCrossings } from './crossings.js';
+import { buildRoundabouts } from './roundabouts.js';
 import { clearRoads } from './clearroads.js';
 import { fitPiers } from './piers.js';
 import { SignList } from './signs.js';
@@ -47,6 +48,7 @@ export async function buildWorldData(progress = () => {}) {
   log(`Offene Straßenenden: ${closed.connected} angeschlossen, ${closed.removed} Stummel entfernt (${closed.removedKm.toFixed(1)} km)`);
   const crossed = splitCrossings(ctx.net);   // sich kreuzende Straßen bekommen eine echte Kreuzung
   log(`Kreuzungen ohne Knoten: ${crossed} geteilt`);
+  log(`Kreisverkehre: ${buildRoundabouts(ctx)}`);
   progress(0.62, 'Straßenprofile berechnen …'); await tick();
   ctx.net.finalize();
   log(`Straßennetz: ${(ctx.net.totalLength / 1000).toFixed(0)} km`);

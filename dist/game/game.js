@@ -245,7 +245,7 @@ export class Game {
     if (this.services.interact(p)) return;
     const m = this.markers.interactable(p);
     if (m) { m.onInteract(m); return; }
-    const v = this.vehicles.nearest(p.x, p.z, 3.7, (q) => q.alive && !q.exploded && q.burning <= 0 && !(q.driver && q.driver.isPlayer) && (q.cls !== 'plane' || q.y < this.physics.groundHeight(q.x, q.z) + 4));
+    const v = this.vehicles.nearest(p.x, p.z, 3.7, (q) => { q = q.tractor || q; return q.alive && !q.exploded && q.burning <= 0 && !(q.driver && q.driver.isPlayer) && (q.cls !== 'plane' || q.y < this.physics.groundHeight(q.x, q.z) + 4); })?.main;
     if (v) {
       if (v.locked) { this.ui?.notify('Das Fahrzeug ist verschlossen', 'warn'); return; }
       this.enterVehicle(p, v);
@@ -286,7 +286,7 @@ export class Game {
         const dmg = Math.min(220, (sp - 2) * 7);
         ch.vx += v.vx * 0.55 + nx * 3; ch.vz += v.vz * 0.55 + nz * 3;
         if (ch.state === 'ground') { ch.state = 'air'; ch.vy = 2.5 + sp * 0.12; }
-        const drv = v.driver;
+        const drv = v.main.driver;
         ch.hurt(dmg, drv || null);
         v.vx *= 0.94; v.vz *= 0.94;
         if (drv && drv.isPlayer && ch.kind !== 'cop') this.police.crime('hitrun', drv, ch.x, ch.z);
@@ -599,7 +599,8 @@ export class Game {
     this.teleport(d.x, d.z);
     p.h = d.h || 0; p.camYaw = p.h;
     if (d.vehicle) {
-      const v = this.vehicles.spawn(d.vehicle.type, d.x + Math.sin(p.h) * 4, d.z + Math.cos(p.h) * 4, p.h, { owner: 'abandoned', paint: d.vehicle.paint });
+      const ah = d.vehicle.type === 'artbus' ? 16 : 4;   // Gelenkbus: Hinterwagen nicht auf den Spieler
+      const v = this.vehicles.spawn(d.vehicle.type, d.x + Math.sin(p.h) * ah, d.z + Math.cos(p.h) * ah, p.h, { owner: 'abandoned', paint: d.vehicle.paint });
       v.keep = true;
       if (d.vehicle.ownedIdx != null && this.owned.vehicles[d.vehicle.ownedIdx]) v.ownedIdx = d.vehicle.ownedIdx;
     }
@@ -613,6 +614,7 @@ export class Game {
     let x = p.x + f.x * 7, z = p.z + f.z * 7, h = p.camYaw;
     const cls = (this.constructor.TYPES || {})[typeKey];
     void T; void cls;
+    if (typeKey === 'artbus') { x = p.x + f.x * 18; z = p.z + f.z * 18; }   // Gelenkbus: Hinterwagen nicht auf den Spieler
     const water = ['speedboat', 'yacht', 'jetski'].includes(typeKey);
     if (water) {
       // nächstes Wasser suchen

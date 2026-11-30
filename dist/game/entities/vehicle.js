@@ -1,10 +1,10 @@
 // Fahrzeug-Entität: Physik je Klasse (Auto/Motorrad/Kette/Boot/Flugzeug/Hubschrauber), Schaden, Verwaltung.
 import * as THREE from 'three';
 import { clamp, lerp, wrapPi, damp, TAU } from '../util.js';
-import { createVehicleObject, VEHICLE_TYPES, vehicleDims, VMAT } from './vehicle_models.js';
+import { createVehicleObject, VEHICLE_TYPES, vehicleDims, VMAT, makeBellows, ARTBUS } from './vehicle_models.js';
 import { waveHeight } from '../render/water.js';
 import { pierBerth } from '../world/piers.js';
-import { driveRail } from '../ai/rail.js';
+import { driveRail, poseAhead } from '../ai/rail.js';
 
 let NEXT_ID = 1;
 const BURN_TIME = 5;            // brennendes Fahrzeug explodiert nach 5 s
@@ -66,10 +66,85 @@ export class Vehicle {
     this.submerged = 0;
     this.ai = null;
     this.rail = null;      // geführte Fahrt auf der Fahrbahn (KI), siehe ai/rail.js
+    // Gelenkbus: Der Vorderwagen erzeugt seinen Hinterwagen (tractor ↔ trailer), der am Gelenk nachgezogen wird
+    this.tractor = opts.tractor || null;
+    this.trailer = null;
+    if (this.tractor) { this.usesFuel = false; this.engineOn = false; }
     game.scene.add(this.group);
+    if (this.T.trailer && !this.tractor) {
+      const hx = x + Math.sin(heading) * this.dims.hinge, hz = z + Math.cos(heading) * this.dims.hinge;
+      const hitch = vehicleDims(this.T.trailer).hitch;
+      this.trailer = new Vehicle(game, this.T.trailer, hx - Math.sin(heading) * hitch, hz - Math.cos(heading) * hitch, heading, { owner: 'trailer', tractor: this, paint: this.paintIdx });
+      this.bellows = makeBellows(this.dims.hinge);
+      this.group.add(this.bellows.mesh);
+    }
     this.syncVisual(0);
   }
 
+  // Gelenkpunkt (Vorderwagen) in Weltkoordinaten
+  hingeWorld() { return { x: this.x + Math.sin(this.h) * this.dims.hinge, z: this.z + Math.cos(this.h) * this.dims.hinge }; }
+
+  // Hinterwagen: Seine Achse wird vom Gelenk nachgezogen (Schleppkurve), der Knickwinkel ist begrenzt. Stößt er an,
+  // wird der ganze Bus (Vorderwagen) zurückgeschoben und abgebremst.
+  _trail(dt) {
+    const T = this.tractor, d = this.dims, physics = this.game.physics;
+    const ox = this.x, oz = this.z, oh = this.h;
+    // Rückwärts würde der geschobene Hinterwagen sofort einknicken: Wie bei echten Schubgelenkbussen dämpft das Gelenk
+    // dann – der Knickwinkel bleibt stehen und geht mit der gefahrenen Strecke langsam auf gerade zurück
+    const back = dt > 0 ? Math.max(0, -(T.vx * Math.sin(T.h) + T.vz * Math.cos(T.h)) * dt) : 0;
+    const place = () => {
+      const H = T.hingeWorld();
+      const ax = this.x + Math.sin(this.h) * d.axle, az = this.z + Math.cos(this.h) * d.axle;
+      let rel = back > 0 ? (this.rel ?? 0) * Math.exp(-0.12 * back)
+        : wrapPi((Math.hypot(H.x - ax, H.z - az) > 1e-4 ? Math.atan2(H.x - ax, H.z - az) : this.h) - T.h);
+      rel = clamp(rel, -ARTBUS.maxAngle, ARTBUS.maxAngle);
+      this.rel = rel;
+      const h = T.h + rel;
+      this.h = h;
+      this.x = H.x - Math.sin(h) * d.hitch; this.z = H.z - Math.cos(h) * d.hitch;
+    };
+    place();
+    if (dt > 0) {
+      const jump = Math.hypot(this.x - ox, this.z - oz) > 6;            // Teleport/Neuaufbau: Tempo vom Vorderwagen
+      this.vx = jump ? T.vx : (this.x - ox) / dt; this.vz = jump ? T.vz : (this.z - oz) / dt;
+      this.yawRate = jump ? 0 : wrapPi(this.h - oh) / dt;
+    }
+    this.speed = this.vx * Math.sin(this.h) + this.vz * Math.cos(this.h);
+    // Anstoßen an Mauern, Häusern usw. (nur in der Fahrphysik; geführte Busse bleiben auf der Fahrbahn)
+    if (!T.rail && !T.remote && !T.exploded && dt > 0) {
+      const rect = { x: this.x, z: this.z, hw: this.hw * 0.96, hl: this.hl * 0.96, h: this.h, y0: this.y - 0.1, y1: this.y + this.height };
+      physics.vehicleContacts(rect, _contacts);
+      let worst = 0, moved = false;
+      for (const c of _contacts) {
+        if (c.soft) continue;
+        T.x += c.nx * c.pen * 0.85; T.z += c.nz * c.pen * 0.85; moved = true;
+        const vn = this.vx * c.nx + this.vz * c.nz;
+        if (vn < 0) {
+          const tn = T.vx * c.nx + T.vz * c.nz;
+          if (tn < 0) { T.vx -= tn * 1.1 * c.nx; T.vz -= tn * 1.1 * c.nz; }
+          worst = Math.max(worst, -vn);
+        }
+      }
+      if (moved) place();
+      if (worst > 4) {
+        const dmg = Math.pow(worst - 3, 1.35) * 22;
+        T.damage(T.hp > T.maxHp * 0.3 ? Math.min(dmg, T.maxHp * 0.74) : dmg);
+        this.game.onVehicleCrash(T, worst);
+      }
+    }
+    this.grounded = true;
+    this._terrainAndWheels(dt);
+    if (!T.grounded) this.y = Math.max(this.y, T.y - 0.4);
+    for (const w of this.refs.wheels) w.spin += (this.speed * dt) / w.r;
+    this.steerAngle = 0; this.steerVisual = 0;
+    // Lichter und Zustand wie der Vorderwagen
+    this.engineOn = T.engineOn; this.lightsOn = T.lightsOn;
+    this.ctl.brake = T.ctl.brake; this.ctl.throttle = T.ctl.throttle;
+    if (T.exploded && !this.exploded) this._wreckLook();
+    if (T.burning > 0 && Math.random() < dt * 10) this.game.effects.fire(this.x + (Math.random() - 0.5) * this.hw * 1.6, this.y + 1.0, this.z + (Math.random() - 0.5) * this.hl * 1.6);
+  }
+
+  get main() { return this.tractor || this; }   // fahrender Teil (beim Hinterwagen eines Gelenkbusses der Vorderwagen)
   get speedKmh() { return Math.abs(this.speed) * 3.6; }
   get fwd() { return { x: Math.sin(this.h), z: Math.cos(this.h) }; }
   get lat() { return { x: Math.cos(this.h), z: -Math.sin(this.h) }; }
@@ -101,6 +176,7 @@ export class Vehicle {
   }
 
   damage(amount, source = null) {
+    if (this.tractor) { this.tractor.damage(amount, source); return; }   // Hinterwagen: Schaden trägt der ganze Bus
     if (!this.alive || this.exploded) return;
     if (this.game.godVehicles && this === this.game.player?.vehicle) return;
     this.hp -= amount;
@@ -131,6 +207,12 @@ export class Vehicle {
     this.yawRate += (Math.random() - 0.5) * 3;
     this.grounded = false;
     this.wreckT = 0;
+    this._wreckLook();
+    if (this.trailer) this.trailer._wreckLook();
+  }
+
+  _wreckLook() {
+    this.exploded = true; this.wreck = true;
     this.refs.bodyMesh.material = this.game.wreckMat;
     if (this.refs.cabinMesh) this.refs.cabinMesh.material = this.game.wreckMat;
     this.refs.glassMesh.visible = false;          // Scheiben sind zersprungen
@@ -140,6 +222,7 @@ export class Vehicle {
   update(dt) {
     if (!this.alive) return;
     this.bobT += dt;
+    if (this.tractor) { this._trail(dt); this.syncVisual(dt); return; }
     const physics = this.game.physics;
     if (this.exploded) { this._updateWreck(dt); this.syncVisual(dt); return; }
     // Brand
@@ -230,15 +313,17 @@ export class Vehicle {
     vLat *= Math.exp(-grip * dt);
     // Lenkung
     // Bus und LKW lenken für den Spieler mit A/D deutlich stärker (großer Radeinschlag, schnelleres Einlenken); bei hohem Tempo
-    // sinkt der Einschlag, damit er nicht ausbricht. Alle anderen Fahrzeuge und Busse/LKW im Verkehr lenken wie bisher.
-    const playerBus = (this.type === 'bus' || this.type === 'truck') && !!this.driver && !!this.driver.isPlayer;
-    const lock = playerBus ? 2.1 : 1;
-    let maxSteer = (T.steer * lock) / (1 + Math.abs(vLong) * (this.cls === 'bike' ? 0.05 : playerBus ? 0.085 : 0.06));
+    // sinkt der Einschlag, damit er nicht ausbricht. Busse (auch Gelenkbus) noch etwas stärker als der LKW.
+    // Alle anderen Fahrzeuge und Busse/LKW im Verkehr lenken wie bisher.
+    const isBus = this.type === 'bus' || this.type === 'artbus';
+    const playerBus = (isBus || this.type === 'truck') && !!this.driver && !!this.driver.isPlayer;
+    const lock = playerBus ? (isBus ? 2.5 : 2.1) : 1;
+    let maxSteer = (T.steer * lock) / (1 + Math.abs(vLong) * (this.cls === 'bike' ? 0.05 : playerBus ? (isBus ? 0.065 : 0.085) : 0.06));
     if (tank) maxSteer = T.steer;
     const steerTarget = ctl.steer * maxSteer;
     const steerRate = playerBus ? (Math.abs(steerTarget) > Math.abs(this.steerAngle) ? 11 : 13) : (Math.abs(steerTarget) > Math.abs(this.steerAngle) ? 7 : 11);
     this.steerAngle += (steerTarget - this.steerAngle) * (1 - Math.exp(-steerRate * dt));
-    const wb = Math.max(1.4, this.hl * 1.15);
+    const wb = this.dims.wheelbase || Math.max(1.4, this.hl * 1.15);   // lange Fahrzeuge: echter Radstand
     let yawTarget;
     if (tank) yawTarget = this.steerAngle * (1.2 + Math.abs(vLong) * 0.05) * (this.grounded ? 1 : 0);
     else if (T.rearSteer) yawTarget = -(vLong * Math.tan(this.steerAngle)) / wb;
@@ -250,6 +335,11 @@ export class Vehicle {
     this.h += this.yawRate * dt;
     // Geschwindigkeit zurück in Weltkoordinaten (mit neuem Kurs)
     const nfx = Math.sin(this.h), nfz = Math.cos(this.h), nlx = Math.cos(this.h), nlz = -Math.sin(this.h);
+    // Lange Fahrzeuge (Bus, Gelenkbus, LKW) drehen sich um die starre Hinterachse statt um die Mitte: Die Hinterräder rollen
+    // nur geradeaus und laufen in der Kurve innen hinterher, die Front schwenkt außen herum – das Heck schert nicht aus.
+    // (Beim Driften mit Handbremse und in der Luft bleibt es bei der Drehung um die Mitte.)
+    const piv = this.dims.pivotR;
+    if (piv && !tank && this.grounded && !ctl.handbrake) { this.x += (fx - nfx) * piv; this.z += (fz - nfz) * piv; }
     // Seitengeschwindigkeit bleibt beim Drehen erhalten (Impuls), Längsanteil folgt dem Kurs
     this.vx = nfx * vLong + nlx * vLat; this.vz = nfz * vLong + nlz * vLat;
     this.x += this.vx * dt; this.z += this.vz * dt;
@@ -259,7 +349,7 @@ export class Vehicle {
     const spin = (vLong * dt);
     for (const w of this.refs.wheels) w.spin += spin / w.r;
     // Die Vorderräder von Bus und LKW schlagen für den Spieler sichtbar stärker ein
-    this.steerVisual = playerBus ? clamp(this.steerAngle * 1.25, -1.0, 1.0) : this.steerAngle;
+    this.steerVisual = playerBus ? clamp(this.steerAngle * (isBus ? 1.1 : 1.25), -1.0, 1.0) : this.steerAngle;
     // Stehengebliebene Hupen etc.
     if (this.horn > 0) this.horn -= dt;
   }
@@ -269,13 +359,24 @@ export class Vehicle {
     const o = driveRail(this.game.ctx.net, this, dt);
     // Kurs = echte Fahrtrichtung: beim Spurwechsel zeigt die Nase schräg in die neue Spur (nie seitwärts rutschen)
     const r = this.rail, sp = r.speed, slip = Math.atan2(r.latV || 0, Math.max(0.5, Math.abs(sp)));
-    const turn = wrapPi(Math.atan2(o.dx, o.dz) - (sp >= 0 ? 1 : -1) * slip - this.h) * Math.min(1, dt * 12);
-    this.h += turn;
-    this.x = o.x; this.z = o.z;
+    let turn = wrapPi(Math.atan2(o.dx, o.dz) - (sp >= 0 ? 1 : -1) * slip - this.h) * Math.min(1, dt * 12);
+    const d = this.dims;
+    if (d.wheelbase && sp > 0.05) {
+      // Lange Fahrzeuge: Die gelenkte Vorderachse fährt auf der Spur, die starre Hinterachse wird nachgezogen (Schleppkurve)
+      // und läuft in Kurven innen – wie beim echten Bus, statt dass das Heck um die Mitte nach außen schwenkt
+      const F = poseAhead(this.game.ctx.net, r, d.axleF);
+      const rx = this.x + Math.sin(this.h) * d.pivotR, rz = this.z + Math.cos(this.h) * d.pivotR;
+      const L = Math.hypot(F.x - rx, F.z - rz);
+      if (L > d.wheelbase * 0.6 && L < d.wheelbase * 1.6) {
+        turn = wrapPi(Math.atan2(F.x - rx, F.z - rz) - this.h);
+        this.h += turn;
+        this.x = F.x - Math.sin(this.h) * d.axleF; this.z = F.z - Math.cos(this.h) * d.axleF;
+      } else { this.h += turn; this.x = o.x; this.z = o.z; }
+    } else { this.h += turn; this.x = o.x; this.z = o.z; }
     this.speed = this.rail.speed;
     this.vx = Math.sin(this.h) * this.speed; this.vz = Math.cos(this.h) * this.speed;
     this.yawRate = turn / Math.max(dt, 1e-3);
-    this.steerAngle = clamp(Math.atan((this.yawRate * Math.max(1.4, this.hl * 1.15)) / Math.max(2, this.speed)), -0.6, 0.6);
+    this.steerAngle = clamp(Math.atan((this.yawRate * (this.dims.wheelbase || Math.max(1.4, this.hl * 1.15))) / Math.max(2, this.speed)), -0.6, 0.6);
     this.steerVisual = this.steerAngle;
     this.grounded = true;
     this._terrainAndWheels(dt);
@@ -303,7 +404,7 @@ export class Vehicle {
       const ny = g + rideH;
       this.settleT = Math.max(0, (this.settleT || 0) - dt);
       let lift = false;
-      if (!this.rail && Math.abs(vL) > 17 && this.settleT <= 0 && this.cls !== 'tank') {
+      if (!this.rail && !this.tractor && !this.trailer && Math.abs(vL) > 17 && this.settleT <= 0 && this.cls !== 'tank') {
         // Kuppe: Der Wagen fährt spürbar bergauf und voraus wird die Straße deutlich flacher oder fällt ab → er springt
         const sg = Math.sign(vL), spd = Math.abs(vL);
         const gAt = (d) => physics.groundHeight(this.x + fx * d * sg, this.z + fz * d * sg);
@@ -585,6 +686,11 @@ export class Vehicle {
       w.vis = ((w.vis ?? 0) + Math.max(-cap, Math.min(cap, d))) % (Math.PI * 2);
       w.mesh.rotation.x = w.vis;
     }
+    // Gelenkbus: Faltenbalg folgt dem Knickwinkel; ein Hinterwagen außerhalb der Verwaltung (Mitspieler) läuft hier mit
+    if (this.trailer) {
+      if (!this.trailer.managed) { this.trailer._trail(dt); this.trailer.syncVisual(dt); }
+      this.bellows.update(wrapPi(this.trailer.h - this.h));
+    }
     // Lichter
     const night = this.game.atm ? this.game.atm.night : 0;
     const lightsOn = this.engineOn && (night > 0.25 || this.lightsOn) || (this.lightsOn);
@@ -606,12 +712,15 @@ export class Vehicle {
 
   dispose() {
     this.alive = false;
+    if (this.trailer) this.trailer.dispose();
     this.game.scene.remove(this.group);
     this.group.traverse((m) => { if (m.isMesh && m.material && m.material === this.refs.tailMat) m.material.dispose(); });
   }
 }
 
 // ---------- Verwaltung ----------
+const body = (v) => v.tractor || v;               // Hinterwagen → Vorderwagen (der fahrende Teil des Gelenkbusses)
+const railOf = (v) => body(v).rail;
 export class VehicleManager {
   constructor(game) {
     this.game = game;
@@ -628,12 +737,15 @@ export class VehicleManager {
     }
     const v = new Vehicle(this.game, typeKey, x, z, heading, opts);
     this.list.push(v);
+    if (v.trailer) { v.trailer.managed = true; this.list.push(v.trailer); }   // Hinterwagen nach dem Vorderwagen rechnen
     return v;
   }
 
   remove(v) {
+    if (v.tractor && v.tractor.alive) return;            // Hinterwagen verschwindet nur mit dem Vorderwagen
     const i = this.list.indexOf(v);
     if (i >= 0) this.list.splice(i, 1);
+    if (v.trailer) { const k = this.list.indexOf(v.trailer); if (k >= 0) this.list.splice(k, 1); }
     v.dispose();
   }
 
@@ -658,12 +770,13 @@ export class VehicleManager {
         const b = list[j];
         if (Math.abs(a.x - b.x) > 14 || Math.abs(a.z - b.z) > 14) continue;
         if (a.cls === 'heli' || b.cls === 'heli' || a.exploded && b.exploded) continue;
+        if (a.trailer === b || b.trailer === a) continue;           // Vorder- und Hinterwagen desselben Gelenkbusses
         if ((a.cls === 'boat') !== (b.cls === 'boat')) continue;
         if (a.cls === 'plane' && b.cls !== 'plane' && a.y > b.y + 5) continue;
         const aMoving = a.driver || a.ai?.moving || Math.abs(a.speed) > 2, bMoving = b.driver || b.ai?.moving || Math.abs(b.speed) > 2;
         if (!aMoving && !bMoving) { this._separate(a, b, true); continue; }
         // Geführte Fahrzeuge untereinander: nie durcheinander hindurch (siehe _railContact)
-        if (a.rail && b.rail) { this._railContact(a, b); continue; }
+        if (railOf(a) && railOf(b)) { this._railContact(a, b); continue; }
         this._collide(a, b);
       }
     }
@@ -679,11 +792,12 @@ export class VehicleManager {
     if (!hit) return;
     const vn = (a.vx - b.vx) * hit.nx + (a.vz - b.vz) * hit.nz;   // < 0: aufeinander zu
     if (vn < -3.5) {
-      a.rail = b.rail = null;
+      body(a).rail = body(b).rail = null;
       this._collide(a, b);
       return;
     }
     for (const [c, o] of [[a, b], [b, a]]) {
+      if (c.tractor) continue;                          // ein Hinterwagen hält nicht selbst an, das macht sein Vorderwagen
       const r = c.rail;
       const toward = Math.sin(c.h) * (o.x - c.x) + Math.cos(c.h) * (o.z - c.z);
       if ((r.speed > 0 && toward > 0) || (r.speed < 0 && toward < 0)) { r.speed = 0; c.speed = 0; c.vx = c.vz = 0; }
@@ -724,22 +838,29 @@ export class VehicleManager {
       if (ov < best) { best = ov; const s = dist >= 0 ? 1 : -1; nx = px * s; nz = pz * s; }
     }
     if (Math.abs(a.y - b.y) > 2.5 && a.cls !== 'boat') return;
-    const ma = a.T.mass, mb = b.T.mass;
-    const wa = a.owner === 'parked' && !a.driver ? 0.15 : 1, wb = b.owner === 'parked' && !b.driver ? 0.15 : 1;
+    // Hinterwagen eines Gelenkbusses: Stoß, Schub und Schaden gehen an den ganzen Bus (Vorderwagen); getroffen wird
+    // aber der Hinterwagen selbst (Lage und Geschwindigkeit des Kontakts)
+    const A = body(a), B = body(b);
+    const ma = A.T.mass, mb = B.T.mass;
+    const wa = A.owner === 'parked' && !A.driver ? 0.15 : 1, wb = B.owner === 'parked' && !B.driver ? 0.15 : 1;
     const ia = (1 / ma) * wa, ib = (1 / mb) * wb;
     const tot = ia + ib;
     const push = Math.min(best, 1.5) * (soft ? 0.3 : 0.6);
-    a.x += nx * push * (ia / tot); a.z += nz * push * (ia / tot);
-    b.x -= nx * push * (ib / tot); b.z -= nz * push * (ib / tot);
+    A.x += nx * push * (ia / tot); A.z += nz * push * (ia / tot);
+    B.x -= nx * push * (ib / tot); B.z -= nz * push * (ib / tot);
+    if (a !== A) { a.x += nx * push * (ia / tot); a.z += nz * push * (ia / tot); }
+    if (b !== B) { b.x -= nx * push * (ib / tot); b.z -= nz * push * (ib / tot); }
     const rvx = a.vx - b.vx, rvz = a.vz - b.vz;
     const vn = rvx * nx + rvz * nz;
     if (vn < 0) {
       // Gerammt: ein geführtes Fahrzeug gerät aus der Spur (beim Spieler genügt ein leichter Stoß)
-      if (-vn > (a.driver?.isPlayer || b.driver?.isPlayer ? 1.2 : 3)) a.rail = b.rail = null;
+      if (-vn > (A.driver?.isPlayer || B.driver?.isPlayer ? 1.2 : 3)) A.rail = B.rail = null;
       const e = 0.2;
       const j = -(1 + e) * vn / tot;
-      a.vx += j * ia * nx; a.vz += j * ia * nz;
-      b.vx -= j * ib * nx; b.vz -= j * ib * nz;
+      A.vx += j * ia * nx; A.vz += j * ia * nz;
+      B.vx -= j * ib * nx; B.vz -= j * ib * nz;
+      const hx = (a.x + b.x) / 2, hy = Math.min(a.y, b.y) + 0.6, hz = (a.z + b.z) / 2;   // Kontaktstelle
+      a = A; b = B;
       const imp = -vn;
       if (imp > 3 && !soft) {
         const dmgA = Math.pow(imp - 2, 1.3) * 20 * (mb / (ma + mb)) * 2, dmgB = Math.pow(imp - 2, 1.3) * 20 * (ma / (ma + mb)) * 2;
@@ -748,7 +869,7 @@ export class VehicleManager {
         b.damage(b.hp > b.maxHp * 0.3 ? Math.min(dmgB, b.maxHp * 0.74) : dmgB, a.driver || a);
         a.yawRate += clamp((Math.random() - 0.5) * imp * 0.12, -1.5, 1.5); b.yawRate += clamp((Math.random() - 0.5) * imp * 0.12, -1.5, 1.5);
         a.game.onVehicleCrash(a, imp, b);
-        a.game.crashHurt(b, imp); a.game.effects.sparks((a.x + b.x) / 2, Math.min(a.y, b.y) + 0.6, (a.z + b.z) / 2, 6);
+        a.game.crashHurt(b, imp); a.game.effects.sparks(hx, hy, hz, 6);
       }
     }
   }

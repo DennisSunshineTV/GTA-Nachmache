@@ -316,7 +316,7 @@ export class PoliceManager {
       a.route = here && to ? this.router.route(here.id, to.id) : null;
       if (a.route && !a.route.length && d < 120) a.free = 3;   // am Ende der Route: das letzte Stück frei fahren
       // führt die Route auf derselben Straße zurück, wird gleich gewendet und nicht erst an ihrem Ende
-      if (v.rail && a.route?.[0]?.road === v.rail.road && v.rail.road.len - v.rail.s > 30) turnAround(net, v);
+      if (v.rail && !v.rail.road.oneway && a.route?.[0]?.road === v.rail.road && v.rail.road.len - v.rail.s > 30) turnAround(net, v);
     }
     if (!v.rail && !attachRail(net, v, 9, drivable)) {
       // neben der Straße: frei zu ihr zurück, sonst auf das Ziel zuhalten

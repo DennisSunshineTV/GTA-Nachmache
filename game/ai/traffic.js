@@ -8,8 +8,8 @@ const pickW = (rnd, table) => { let t = 0; for (const [, w] of table) t += w; le
 
 const TABLES = {
   highway: [['compact', 0.16], ['sports', 0.12], ['luxury', 0.1], ['suv', 0.14], ['van', 0.12], ['truck', 0.14], ['coupe', 0.08], ['pickup', 0.08], ['taxi', 0.03], ['bus', 0.03]],
-  urban: [['compact', 0.22], ['taxi', 0.12], ['suv', 0.1], ['luxury', 0.08], ['sports', 0.07], ['coupe', 0.08], ['van', 0.07], ['econelo', 0.05], ['moto', 0.1], ['pickup', 0.04], ['bus', 0.08], ['truck', 0.04]],
-  avenue: [['compact', 0.18], ['taxi', 0.14], ['suv', 0.1], ['luxury', 0.1], ['sports', 0.08], ['coupe', 0.07], ['van', 0.08], ['econelo', 0.03], ['moto', 0.08], ['bus', 0.12], ['truck', 0.05]],
+  urban: [['compact', 0.22], ['taxi', 0.12], ['suv', 0.1], ['luxury', 0.08], ['sports', 0.07], ['coupe', 0.08], ['van', 0.07], ['econelo', 0.05], ['moto', 0.1], ['pickup', 0.04], ['bus', 0.06], ['artbus', 0.04], ['truck', 0.04]],
+  avenue: [['compact', 0.18], ['taxi', 0.14], ['suv', 0.1], ['luxury', 0.1], ['sports', 0.08], ['coupe', 0.07], ['van', 0.08], ['econelo', 0.03], ['moto', 0.08], ['bus', 0.08], ['artbus', 0.07], ['truck', 0.05]],
   rural: [['compact', 0.2], ['suv', 0.16], ['pickup', 0.14], ['truck', 0.08], ['moto', 0.1], ['van', 0.1], ['tractor', 0.1], ['coupe', 0.06], ['sports', 0.06]],
   scenic: [['sports', 0.2], ['moto', 0.2], ['luxury', 0.12], ['coupe', 0.1], ['suv', 0.14], ['compact', 0.14], ['pickup', 0.06], ['bus', 0.04]],
 };
@@ -57,7 +57,7 @@ export class TrafficManager {
     if (!nr) return null;
     const r = nr.road;
     const grp = this.roadKindGroup(r);
-    const fwd = Math.random() < 0.5;
+    const fwd = r.oneway ? true : Math.random() < 0.5;   // Einbahn (Kreisverkehr) nur vorwärts
     const s = fwd ? r.cum[nr.i] + (r.cum[nr.i + 1] - r.cum[nr.i]) * nr.t : r.len - (r.cum[nr.i] + (r.cum[nr.i + 1] - r.cum[nr.i]) * nr.t);
     const lanes = laneOffset(r);
     const t = laneTarget(g.ctx.net, r, fwd, s, lanes, {});
@@ -65,6 +65,11 @@ export class TrafficManager {
     for (const v of g.vehicles.list) if (Math.hypot(v.x - t.px, v.z - t.pz) < 14) return null;
     if (g.player && Math.hypot(t.px - g.player.x, t.pz - g.player.z) < rMin * 0.8) return null;
     let type = pickW(Math.random, TABLES[grp]);
+    // Gelenkbus: auch hinter dem Vorderwagen (Hinterwagen) muss Platz sein, sonst ein normaler Bus
+    if (type === 'artbus') {
+      const tl = Math.hypot(t.tx, t.tz) || 1, bx = t.px - (t.tx / tl) * 11, bz = t.pz - (t.tz / tl) * 11;
+      if (s < 14 || g.vehicles.list.some((v) => Math.hypot(v.x - bx, v.z - bz) < 12)) type = 'bus';
+    }
     const night = g.atm.night > 0.5;
     if (grp !== 'highway' && night && Math.random() < 0.3) return null;
     let owner = 'traffic', police = false;
@@ -75,10 +80,10 @@ export class TrafficManager {
     v.driver = drv; v.engineOn = true;
     g.addCharacter(drv);
     // nie schneller als das Fahrzeug kann (Econelo: 45 km/h)
-    const limit = Math.min(v.T.maxSpeed * 0.95, r.speed * (0.8 + Math.random() * 0.25) * (type === 'bus' || type === 'truck' ? 0.85 : type === 'sports' ? 1.1 : 1));
+    const limit = Math.min(v.T.maxSpeed * 0.95, r.speed * (0.8 + Math.random() * 0.25) * (type === 'bus' || type === 'artbus' || type === 'truck' ? 0.85 : type === 'sports' ? 1.1 : 1));
     v.ai = { kind: 'traffic', limit, panic: 0, moving: true, blocked: 0, ghost: 0, pass: 0, loose: 0, group: grp, police };
     v.rail = newRail(r, fwd, s, lanes, limit * 0.5);
-    if (type === 'bus') g.buses?.onSpawn(v);           // Linienbus mit Fahrgästen
+    if (type === 'bus' || type === 'artbus') g.buses?.onSpawn(v);           // Linienbus mit Fahrgästen
     v.speed = limit * 0.5; v.vx = Math.sin(v.h) * limit * 0.5; v.vz = Math.cos(v.h) * limit * 0.5;
     this.cars.push(v);
     return v;
@@ -89,7 +94,7 @@ export class TrafficManager {
     for (let k = 0; k < 10; k++) {
       const a = Math.random() * Math.PI * 2, d = 25 + Math.random() * 140;
       const x = px + Math.cos(a) * d, z = pz + Math.sin(a) * d;
-      const nr = net.nearest(x, z, 50, (r) => (r.kind === 'street' || r.kind === 'avenue' || r.kind === 'alley') && r.sw > 0);
+      const nr = net.nearest(x, z, 50, (r) => (r.kind === 'street' || r.kind === 'avenue' || r.kind === 'alley') && r.sw > 0 && r.ring === undefined);
       if (!nr) continue;
       const r = nr.road;
       const s = r.cum[nr.i] + (r.cum[nr.i + 1] - r.cum[nr.i]) * nr.t;
@@ -195,7 +200,7 @@ export class TrafficManager {
     a.redWait = false;
     plan(net, r, (rail) => this._chooseNext(rail));
     // Zielgeschwindigkeit
-    const long = v.type === 'bus' || v.type === 'truck';
+    const long = v.type === 'bus' || v.type === 'artbus' || v.type === 'truck';
     let limit = Math.min(a.limit * (a.panic > 0 ? 1.5 : 1), curveLimit(net, r, v.T.brake) * (long ? 0.8 : 1));
     // Hindernisse entlang der Spur (beim Vorbeifahren zählt das umfahrene Fahrzeug nicht)
     a.ghost = Math.max(0, a.ghost - dt); a.pass = Math.max(0, a.pass - dt);
@@ -257,14 +262,14 @@ export class TrafficManager {
   blocker(v, reach, ignoreGuided = false, skip = null) {
     const g = this.game, net = g.ctx.net, D = reach + v.hl;
     const near = (o) => Math.abs(o.x - v.x) < D + 10 && Math.abs(o.z - v.z) < D + 10 && Math.abs(o.y - v.y) < 3;
-    const cars = g.vehicles.list.filter((o) => o !== v && o !== skip && o.alive && !(ignoreGuided && o.rail) && near(o));
+    const cars = g.vehicles.list.filter((o) => o !== v && o !== v.trailer && o !== skip && !(skip && o.tractor === skip) && o.alive && !(ignoreGuided && o.main.rail) && near(o));
     const people = g.allCharacters().filter((c) => c.alive && c.state !== 'vehicle' && near(c));
     if (!cars.length && !people.length) return null;
     for (let d = v.hl + 0.6; d <= D; d += 1.6) {
       const p = poseAhead(net, v.rail, d);
       for (const o of cars) {
         const dx = p.x - o.x, dz = p.z - o.z, s = Math.sin(o.h), c = Math.cos(o.h);
-        if (Math.abs(dx * c - dz * s) < o.hw + v.hw * 0.75 && Math.abs(dx * s + dz * c) < o.hl + 0.6) return { gap: d - v.hl, vehicle: o };
+        if (Math.abs(dx * c - dz * s) < o.hw + v.hw * 0.75 && Math.abs(dx * s + dz * c) < o.hl + 0.6) return { gap: d - v.hl, vehicle: o.main };   // Hinterwagen zählt als sein Bus (Ampel-Schlange, Vorfahrt)
       }
       for (const c of people) if (Math.hypot(p.x - c.x, p.z - c.z) < v.hw + 0.7) return { gap: d - v.hl, vehicle: null, person: c };
     }
